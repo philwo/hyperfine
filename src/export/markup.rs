@@ -1,5 +1,5 @@
 use crate::benchmark::benchmark_result::BenchmarkResult;
-use crate::metric::{MetricSelection, Stats, Unit};
+use crate::metric::{MetricSelection, Stats, Unit, CHANGE_LEGEND};
 
 use super::Exporter;
 use anyhow::{Context, Result};
@@ -28,7 +28,7 @@ pub trait MarkupExporter {
         table.push_str(&self.table_row(&[
             "Command",
             &format!("Mean {} {notation}", primary.metric.label()),
-            "Change",
+            "Δ (95% CI)",
             "Factor",
         ]));
         table.push_str(&self.table_divider(&cells_alignment));
@@ -40,15 +40,11 @@ pub trait MarkupExporter {
                 .stddev
                 .map(|value| format!(" ± {}", unit.format_value(value)))
                 .unwrap_or_default();
-            let change = if index == 0 {
-                String::new()
+            let (change, factor) = if index == 0 {
+                (String::new(), String::new())
             } else {
-                stats.format_change_from(&summaries[0])
-            };
-            let factor = if index == 0 {
-                String::new()
-            } else {
-                stats.format_factor_from(&summaries[0], primary.metric)
+                let change = stats.change_from(&summaries[0]);
+                (change.format(unit), change.format_factor(primary.metric))
             };
             table.push_str(&self.table_row(&[
                 &self.command(&command),
@@ -58,7 +54,17 @@ pub trait MarkupExporter {
             ]));
         }
         table.push_str(&self.table_footer(&cells_alignment));
+        if results.len() > 1 {
+            table.push_str(&self.note(&format!(
+                "{CHANGE_LEGEND}; significant (Welch's t-test, p < 0.05) if the CI excludes 0."
+            )));
+        }
         table
+    }
+
+    /// Format a paragraph that follows the table.
+    fn note(&self, text: &str) -> String {
+        format!("\n{text}\n")
     }
 
     fn table_row(&self, cells: &[&str]) -> String;

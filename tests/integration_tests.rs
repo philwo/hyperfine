@@ -788,16 +788,17 @@ fn shows_multiple_metrics_relative_to_first_command() {
       Memory         0.0 MiB ±     0.0 MiB      0.0 MiB …     0.0 MiB
 
     Benchmark 2: sleep 0.6155 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    615.5 ms  ±     0.0 ms     615.5 ms  …   615.5 ms          +653.4%  (7.5x slower)
-      User time      0.0 µs  ±     0.0 µs       0.0 µs  …     0.0 µs              N/A
-      Memory         0.0 MiB ±     0.0 MiB      0.0 MiB …     0.0 MiB             N/A
+      User time      0.0 µs  ±     0.0 µs       0.0 µs  …     0.0 µs                0
+      Memory         0.0 MiB ±     0.0 MiB      0.0 MiB …     0.0 MiB               0
+      Δ: change of the mean vs. the first command [95% CI]; colored if significant (Welch's t-test, p < 0.05)
 
     Benchmark 3: sleep 0.1707 (17 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    170.7 ms  ±     0.0 ms     170.7 ms  …   170.7 ms          +108.9%  (2.1x slower)
-      User time      0.0 µs  ±     0.0 µs       0.0 µs  …     0.0 µs              N/A
-      Memory         0.0 MiB ±     0.0 MiB      0.0 MiB …     0.0 MiB             N/A
+      User time      0.0 µs  ±     0.0 µs       0.0 µs  …     0.0 µs                0
+      Memory         0.0 MiB ±     0.0 MiB      0.0 MiB …     0.0 MiB               0
 
 
     ----- stderr -----
@@ -825,19 +826,20 @@ fn shows_benchmark_comparison_with_same_time() {
       Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B
 
     Benchmark 2: B (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    1.000 s   ±   0.000 s      1.000 s   …   1.000 s              0.0%
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
+      Δ: change of the mean vs. the first command [95% CI]; colored if significant (Welch's t-test, p < 0.05)
 
     Benchmark 3: sleep 2.0 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    2.000 s   ±   0.000 s      2.000 s   …   2.000 s           +100.0%  (2.0x slower)
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
 
     Benchmark 4: sleep 1000.0 (10 runs)
-                     mean     ±       σ           min     …      max
+                     mean     ±       σ           min     …      max          Δ (95% CI)
       Wall Time  1000.000 s   ±   0.000 s    1000.000 s   … 1000.000 s         +99900.0%  (1000.0x slower)
-      Memory          0.0 B   ±     0.0 B         0.0 B   …      0.0 B               N/A
+      Memory          0.0 B   ±     0.0 B         0.0 B   …      0.0 B                 0
 
 
     ----- stderr -----
@@ -862,14 +864,15 @@ fn shows_benchmark_comparison_relative_to_reference() {
       Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B
 
     Benchmark 2: sleep 1.0 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    1.000 s   ±   0.000 s      1.000 s   …   1.000 s            -50.0%  (2.0x faster)
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
+      Δ: change of the mean vs. the first command [95% CI]; colored if significant (Welch's t-test, p < 0.05)
 
     Benchmark 3: sleep 3.0 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time    3.000 s   ±   0.000 s      3.000 s   …   3.000 s            +50.0%  (1.5x slower)
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
 
 
     ----- stderr -----
@@ -904,15 +907,17 @@ fn comparison_and_markup_identify_first_command_as_reference() {
     assert!(stdout.contains("+50.0%"), "{}", stdout);
     let markdown = std::fs::read_to_string(export_path).unwrap();
     insta::assert_snapshot!(markdown, @"
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `baseline` | 2.000 |  |  |
-    | `sleep 1` | 1.000 | -50.0% | (2.0x faster) |
+    | `sleep 1` | 1.000 | -50.0% |  |
     | `sleep 2` | 2.000 | 0.0% |  |
-    | `sleep 3` | 3.000 | +50.0% | (1.5x slower) |
+    | `sleep 3` | 3.000 | +50.0% |  |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 
-    // Equal zero times have no meaningful relative factor.
+    // Equal zero times show no change.
     let output = hyperfine_debug()
         .args([
             "--style=none",
@@ -930,7 +935,44 @@ fn comparison_and_markup_identify_first_command_as_reference() {
         .lines()
         .find(|line| line.contains("sleep 0"))
         .unwrap();
-    assert!(row.ends_with("| N/A |  |"), "{}", row);
+    assert!(row.ends_with("| 0 |  |"), "{}", row);
+}
+
+/// Only significant changes are colored: green for decreases, red for increases.
+#[test]
+fn colors_only_significant_changes() {
+    let output = hyperfine_debug()
+        .args([
+            "--style=color",
+            "--metrics=time_wall_clock",
+            "--runs=2",
+            "sleep 2.0",
+            "sleep 2.0",
+            "sleep 1.0",
+            "sleep 3.0",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let change = |benchmark: usize| {
+        let report = stdout.split("Benchmark ").nth(benchmark).unwrap();
+        report
+            .lines()
+            .find(|line| line.contains("Wall Time"))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(change(2).contains(" 0.0%"), "{}", stdout);
+    assert!(!change(2).contains("\x1b[32m0.0%"), "{}", stdout);
+    assert!(!change(2).contains("\x1b[31m0.0%"), "{}", stdout);
+    assert!(change(3).contains("\x1b[32m-50.0%"), "{}", stdout);
+    assert!(change(4).contains("\x1b[31m+50.0%"), "{}", stdout);
+    assert!(
+        stdout.contains("colored if significant (Welch's t-test, p < 0.05)"),
+        "{}",
+        stdout
+    );
 }
 
 #[test]
@@ -955,19 +997,20 @@ fn performs_all_benchmarks_in_parameter_scan() {
       Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B
 
     Benchmark 2: sleep 35 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time   35.000 s   ±   0.000 s     35.000 s   …  35.000 s            +16.7%
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
+      Δ: change of the mean vs. the first command [95% CI]; colored if significant (Welch's t-test, p < 0.05)
 
     Benchmark 3: sleep 40 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time   40.000 s   ±   0.000 s     40.000 s   …  40.000 s            +33.3%  (1.3x slower)
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
 
     Benchmark 4: sleep 45 (10 runs)
-                    mean     ±       σ          min     …     max
+                    mean     ±       σ          min     …     max          Δ (95% CI)
       Wall Time   45.000 s   ±   0.000 s     45.000 s   …  45.000 s            +50.0%  (1.5x slower)
-      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B               N/A
+      Memory         0.0 B   ±     0.0 B        0.0 B   …     0.0 B                 0
 
 
     ----- stderr -----
@@ -1148,11 +1191,13 @@ fn markdown_export_uses_first_parameterized_benchmark_as_reference() {
     exit_code: 0
     ----- stdout -----
 
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `case-1` | 1.000 |  |  |
-    | `case-2` | 2.000 | +100.0% | (2.0x slower) |
-    | `case-3` | 3.000 | +200.0% | (3.0x slower) |
+    | `case-2` | 2.000 | +100.0% |  |
+    | `case-3` | 3.000 | +200.0% |  |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
 
 
     ----- stderr -----
@@ -1172,10 +1217,12 @@ fn intermediate_results_are_not_exported_to_stdout() {
     exit_code: 0
     ----- stdout -----
 
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `sleep 1` | 1.000 ± 0.000 |  |  |
     | `sleep 2` | 2.000 ± 0.000 | +100.0% | (2.0x slower) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
 
 
     ----- stderr -----
@@ -1258,7 +1305,7 @@ fn markdown_export_preserves_backticks_and_pipes_in_command_names() {
     exit_code: 0
     ----- stdout -----
 
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `` echo `uname` \| cat `` | 1.000 ± 0.000 |  |  |
 

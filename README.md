@@ -48,6 +48,40 @@ hyperfine 'hexdump file' 'xxd file'
 Commands run and appear in input order. The first command is the reference for all comparisons;
 each subsequent result shows its change from that reference.
 
+### Reading comparisons
+
+For every metric, each benchmark after the first shows how its mean changed from the first
+command's, such as `-28.2% [-28.6% … -27.9%]`. The brackets say how far that change might be off
+because of run-to-run noise: with 95% confidence, the true change lies between -28.6% and
+-27.9%. The interval accounts for the noise of both commands, including that of the first
+command's mean, which the percentage divides by. (The `±` in the mean column is the standard
+deviation of the runs.)
+
+- **Colored** (green for decreases, red for increases): the interval excludes zero, so the
+  difference is significant at the 5% level and unlikely to be noise. Only colored changes get
+  a factor such as `(1.4x faster)`.
+- **Plain**: the commands can't be told apart. Either they perform the same, or the difference
+  is too small for the noise, and more runs (`--runs`, `--min-runs`) or a quieter system help.
+- A wide interval, such as `-9.1% [-22.0% … +5.7%]`, means that the measurements are too noisy
+  to say much about the size of the change.
+
+The interval can be asymmetric, because halving is the same change as doubling, seen from the
+other command: if the first command takes 100 ± 20 ms and the second 50 ± 4 ms, over 10 runs
+each, the second shows `-50.0% [-56.6% … -41.5%]`, and with the order swapped,
+`+100.0% [+70.8% … +130.4%]`. Both describe the same range of ratios: Fieller's interval of the
+ratio of the means, which contains every ratio that Welch's t-test can't reject.
+
+If the first command's mean is zero, or so noisy that it isn't significantly above zero, for
+example the system time or cache misses of a trivial command, a percentage would be
+meaningless. The change is then shown as an absolute difference in the metric's unit, such as
+`+2.0 µs [-0.5 µs … +4.5 µs]`. With a single run of either command, a change has no interval
+and is never significant.
+
+The test assumes that runs are independent. hyperfine runs all runs of one command before the
+next, so slow drift of the system, such as thermal throttling, frequency scaling, or background
+activity, can make identical commands differ significantly over thousands of runs. Be suspicious
+of small but significant differences between commands that should perform the same.
+
 ### Warmup runs and preparation commands
 
 For programs that perform a lot of disk I/O, the benchmarking results can be heavily influenced
@@ -289,11 +323,16 @@ which is the first metric selected by `--metrics`.
 
 You can use the `--export-markdown <file>` option to create tables like the following:
 
-| Command | Mean Wall Time [s] | Change | Factor |
+| Command | Mean Wall Time [ms] | Δ (95% CI) | Factor |
 |:---|---:|---:|:---|
-| `find . -iregex '.*[0-9]\.jpg$'` | 2.275 ± 0.046 |  |  |
-| `find . -iname '*[0-9].jpg'` | 1.427 ± 0.026 | -37.3% | (1.6x faster) |
-| `fd -HI '.*[0-9]\.jpg$'` | 0.232 ± 0.002 | -89.8% | (9.8x faster) |
+| `find . -iregex '.*[0-9]\.c$'` | 80.0 ± 0.8 |  |  |
+| `find . -iname '*[0-9].c'` | 57.4 ± 0.9 | -28.2% [-28.6% … -27.9%] |  |
+| `fd -HI '.*[0-9]\.c$'` | 10.4 ± 0.7 | -87.0% [-87.2% … -86.8%] | (7.7x faster) |
+
+Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
+
+The `±` in the mean column is the standard deviation of the runs, and the `Δ` column shows changes
+as described in [Reading comparisons](#reading-comparisons).
 
 #### JSON
 

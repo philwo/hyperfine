@@ -80,6 +80,14 @@ A command\-line benchmarking tool which includes:
 .RS
 * Parameterized benchmarks (e.g. vary the number of threads)
 .RE
+.PP
+With several commands, each result after the first shows, for every metric, the
+change of its mean from the first command's mean, with the 95% confidence
+interval of that change, which accounts for the run\-to\-run noise of both
+commands (Fieller's interval, from Welch's t\-test). Changes whose interval
+excludes zero are significant at the 5% level; only they are colored and shown
+as a factor. If the first command's mean is zero or not significantly above
+zero, the change is an absolute difference.
 .SH OPTIONS
 .HP
 \fB\-w\fR, \fB\-\-warmup\fR \fINUM\fP

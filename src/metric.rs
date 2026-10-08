@@ -3,7 +3,9 @@
 use anyhow::{bail, ensure, Result};
 
 use crate::benchmark::measurement::{Measurement, Measurements};
-use crate::quantity::statistics::{max, mean, median, min, standard_deviation};
+use crate::quantity::statistics::{
+    compare, max, mean, median, min, standard_deviation, Comparison, Moments,
+};
 use crate::quantity::{byte, ratio, second, Ratio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,30 +334,146 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn change_from(&self, reference: &Self) -> Option<f64> {
-        (reference.mean != 0.0).then(|| 100.0 * (self.mean / reference.mean - 1.0))
-    }
-
-    pub fn format_change_from(&self, reference: &Self) -> String {
-        let Some(change) = self.change_from(reference) else {
-            return "N/A".to_owned();
-        };
-        let mut formatted = format!("{change:+.1}%");
-        if formatted == "+0.0%" || formatted == "-0.0%" {
-            formatted = "0.0%".to_owned();
+    /// Compare this benchmark's mean with a reference benchmark's.
+    pub fn change_from(&self, reference: &Self) -> Change {
+        Change {
+            reference_mean: reference.mean,
+            mean: self.mean,
+            comparison: compare(reference.moments(), self.moments()),
         }
-        formatted
     }
 
-    pub fn format_factor_from(&self, reference: &Self, metric: Metric) -> String {
-        if reference.mean > 0.0
-            && (self.mean >= 1.3 * reference.mean || self.mean <= 0.7 * reference.mean)
-        {
-            let decrease = self.mean < reference.mean;
-            let factor = if decrease {
-                reference.mean / self.mean
+    /// Return this summary's sample moments for comparisons.
+    fn moments(&self) -> Moments {
+        Moments {
+            count: self.count,
+            mean: self.mean,
+            stddev: self.stddev.unwrap_or(0.0),
+        }
+    }
+}
+
+/// The change of a metric's mean from a reference benchmark's mean, with its
+/// uncertainty.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Change {
+    pub reference_mean: f64,
+    pub mean: f64,
+    /// The comparison of the two samples; `None` if either has a single run.
+    pub comparison: Option<Comparison>,
+}
+
+impl Change {
+    /// Whether the means differ at the 5% significance level. A change
+    /// without an interval never does.
+    pub fn is_significant(&self) -> bool {
+        self.comparison
+            .is_some_and(|comparison| comparison.is_significant())
+    }
+
+    /// Whether the change is shown relative to the reference mean, which
+    /// requires that mean to be significantly above zero, or, without an
+    /// interval, just positive.
+    fn is_relative(&self) -> bool {
+        match self.comparison {
+            Some(comparison) => comparison.ratio.is_some(),
+            None => self.reference_mean > 0.0,
+        }
+    }
+
+    /// Format the change of the mean relative to the reference mean, with its
+    /// 95% confidence interval, like `+19.9% [+19.5% … +20.3%]`. If the
+    /// reference mean is zero or isn't significantly above zero, a percentage
+    /// is meaningless, so show the difference in `unit` instead.
+    pub fn format(&self, unit: Unit) -> String {
+        // Equal zero means have nothing to compare.
+        if self.mean == 0.0 && self.reference_mean == 0.0 {
+            return "0".to_owned();
+        }
+        if !self.is_relative() {
+            return self.format_difference(unit);
+        }
+
+        // Show as many decimals as the nearer bound's distance from the change
+        // needs. Intervals that would round to zero, such as those of
+        // deterministic counters, count as exact, and then the change's own
+        // first significant digit decides.
+        let percent = |quotient: f64| 100.0 * (quotient - 1.0);
+        let change = percent(self.mean / self.reference_mean);
+        let bounds = self
+            .comparison
+            .and_then(|comparison| comparison.ratio)
+            .map(|(low, high)| (percent(low), percent(high)));
+        let margin = bounds.and_then(|(low, high)| {
+            [change - low, high - change]
+                .iter()
+                .copied()
+                .filter(|&margin| margin >= 0.0005)
+                .reduce(f64::min)
+        });
+        let decimals = match (margin, bounds) {
+            (Some(margin), _) => significant_decimals(margin),
+            (None, Some(_)) => significant_decimals(change.abs()),
+            (None, None) => 1,
+        };
+        // Show the change, and its interval unless that counts as exact.
+        let text = |value: f64| signed(format!("{value:+.decimals$}"));
+        match (margin, bounds) {
+            (Some(_), Some((low, high))) => {
+                format!("{}% [{}% … {}%]", text(change), text(low), text(high))
+            }
+            _ => format!("{}%", text(change)),
+        }
+    }
+
+    /// Format the difference of the means in `unit`, with its 95% confidence
+    /// interval unless that rounds to zero.
+    fn format_difference(&self, unit: Unit) -> String {
+        // Format values in the unit, with a sign and the unit's symbol unless
+        // it is a count.
+        let diff = self.mean - self.reference_mean;
+        let suffix = if unit.symbol == "count" {
+            String::new()
+        } else {
+            format!(" {}", unit.symbol)
+        };
+        let value = |value: f64| {
+            let text = unit.format_value(value);
+            signed(if value > 0.0 {
+                format!("+{text}")
             } else {
-                self.mean / reference.mean
+                text
+            })
+        };
+
+        // Show the difference, and its interval unless that rounds to zero.
+        let half_width = self
+            .comparison
+            .map(|comparison| comparison.half_width)
+            .filter(|&half_width| !is_zero(&unit.format_value(half_width)));
+        match half_width {
+            Some(half_width) => format!(
+                "{}{suffix} [{}{suffix} … {}{suffix}]",
+                value(diff),
+                value(diff - half_width),
+                value(diff + half_width)
+            ),
+            None => format!("{}{suffix}", value(diff)),
+        }
+    }
+
+    /// Format a significant change of at least 30% as a factor, like
+    /// `(1.5x slower)`, and anything else as an empty string.
+    pub fn format_factor(&self, metric: Metric) -> String {
+        if self.is_significant()
+            && self.is_relative()
+            && (self.mean >= 1.3 * self.reference_mean || self.mean <= 0.7 * self.reference_mean)
+        {
+            let decrease = self.mean < self.reference_mean;
+            let factor = if decrease {
+                self.reference_mean / self.mean
+            } else {
+                self.mean / self.reference_mean
             };
             let direction = match (metric.is_time(), decrease) {
                 (true, true) => "faster",
@@ -375,21 +493,60 @@ impl Stats {
     }
 }
 
+/// The interpretation of the change column, shown with every report and table
+/// that has one, because exported tables are read without the README.
+pub const CHANGE_LEGEND: &str = "Δ: change of the mean vs. the first command [95% CI]";
+
+/// Return the number of decimals, from 1 to 3, that show the first significant
+/// digit of a nonnegative value, or 1 for zero.
+fn significant_decimals(value: f64) -> usize {
+    if value == 0.0 {
+        return 1;
+    }
+    (-value.log10().floor()).clamp(1.0, 3.0) as usize
+}
+
+/// Whether a formatted number shows only zeros.
+fn is_zero(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, '0' | '.' | '+' | '-'))
+}
+
+/// Remove the sign from a formatted number that shows only zeros.
+fn signed(text: String) -> String {
+    if is_zero(&text) {
+        text.trim_start_matches(['+', '-']).to_owned()
+    } else {
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quantity::statistics::Moments;
     use crate::quantity::{Information, Time};
 
+    /// Return the summary of a sample.
+    fn stats(values: &[f64]) -> Stats {
+        let moments = Moments::of(values);
+        Stats {
+            count: values.len(),
+            mean: moments.mean,
+            stddev: (values.len() > 1).then_some(moments.stddev),
+            median: median(values.iter().copied()),
+            min: min(values.iter().copied()),
+            max: max(values.iter().copied()),
+        }
+    }
+
+    /// The unit of unscaled counts.
+    const COUNT: Unit = Unit::new("count", 1.0);
+
+    /// Large significant changes include factors, small or uncertain ones don't.
     #[test]
-    fn large_changes_include_factors() {
-        let reference = Stats {
-            count: 1,
-            mean: 100.0,
-            stddev: None,
-            median: 100.0,
-            min: 100.0,
-            max: 100.0,
-        };
+    fn large_significant_changes_include_factors() {
+        // Constant runs make every difference significant.
+        let reference = stats(&[100.0; 10]);
         for (mean, metric, expected) in [
             (130.0, Metric::TimeWallClock, "+30.0% (1.3x slower)"),
             (70.0, Metric::TimeCpu, "-30.0% (1.4x faster)"),
@@ -400,18 +557,141 @@ mod tests {
             (100.0, Metric::Instructions, "0.0%"),
             (0.0, Metric::Instructions, "-100.0% (∞x less)"),
         ] {
-            let stats = Stats { mean, ..reference };
+            let change = stats(&[mean; 10]).change_from(&reference);
             let (percentage, factor) = expected
                 .split_once(" (")
                 .map_or((expected, String::new()), |(p, f)| (p, format!("({f}")));
-            assert_eq!(stats.format_change_from(&reference), percentage);
-            assert_eq!(stats.format_factor_from(&reference, metric), factor);
+            assert_eq!(change.format(COUNT), percentage);
+            assert_eq!(change.format_factor(metric), factor);
+            assert_eq!(change.is_significant(), mean != 100.0);
         }
-        let zero = Stats {
-            mean: 0.0,
-            ..reference
+
+        // A single run gives no interval, so its change is never significant.
+        let change = stats(&[200.0]).change_from(&reference);
+        assert_eq!(change.format(COUNT), "+100.0%");
+        assert!(!change.is_significant());
+        assert_eq!(change.format_factor(Metric::TimeWallClock), "");
+    }
+
+    /// Intervals account for the reference's noise, and swapping the commands
+    /// inverts them.
+    #[test]
+    fn changes_show_fieller_intervals() {
+        let a = stats(&[50.0, 50.0, 150.0, 150.0]);
+        let b = stats(&[400.0; 4]);
+        let forward = b.change_from(&a);
+        let backward = a.change_from(&b);
+        assert_eq!(forward.format(COUNT), "+300.0% [+108.5% … +4819.6%]");
+        assert_eq!(backward.format(COUNT), "-75.0% [-98.0% … -52.0%]");
+        assert!(forward.is_significant() && backward.is_significant());
+        assert_eq!(
+            forward.format_factor(Metric::TimeWallClock),
+            "(4.0x slower)"
+        );
+        assert_eq!(
+            backward.format_factor(Metric::TimeWallClock),
+            "(4.0x faster)"
+        );
+
+        // Overlapping samples show their change without color or factor.
+        let change =
+            stats(&[90.0, 110.0, 95.0, 105.0]).change_from(&stats(&[100.0, 120.0, 105.0, 115.0]));
+        assert_eq!(change.format(COUNT), "-9.1% [-22.0% … +5.7%]");
+        assert!(!change.is_significant());
+        assert_eq!(change.format_factor(Metric::TimeWallClock), "");
+
+        // The example from the README: halving and doubling are the same
+        // change.
+        let summary = |mean: f64, stddev: f64| Stats {
+            count: 10,
+            mean,
+            stddev: Some(stddev),
+            median: mean,
+            min: mean,
+            max: mean,
         };
-        assert_eq!(reference.format_change_from(&zero), "N/A");
+        let (slow, fast) = (summary(100.0, 20.0), summary(50.0, 4.0));
+        assert_eq!(
+            fast.change_from(&slow).format(COUNT),
+            "-50.0% [-56.6% … -41.5%]"
+        );
+        assert_eq!(
+            slow.change_from(&fast).format(COUNT),
+            "+100.0% [+70.8% … +130.4%]"
+        );
+
+        // A mean can't drop by more than 100%.
+        let change = stats(&[0.0, 0.0, 0.0, 30.0]).change_from(&stats(&[100.0; 4]));
+        assert_eq!(change.format(COUNT), "-92.5% [-100.0% … -68.6%]");
+        assert!(change.is_significant());
+    }
+
+    /// Decimals follow the interval's first significant digit, up to three.
+    #[test]
+    fn change_precision_follows_the_interval() {
+        let summary = |mean: f64, stddev: f64| Stats {
+            count: 30,
+            mean,
+            stddev: Some(stddev),
+            median: mean,
+            min: mean,
+            max: mean,
+        };
+        let reference = summary(1_000_000.0, 200.0);
+        assert_eq!(
+            summary(1_000_300.0, 200.0)
+                .change_from(&reference)
+                .format(COUNT),
+            "+0.03% [+0.02% … +0.04%]"
+        );
+        assert_eq!(
+            summary(1_000_300.0, 20.0)
+                .change_from(&reference)
+                .format(COUNT),
+            "+0.030% [+0.022% … +0.038%]"
+        );
+        assert_eq!(
+            summary(1_200_000.0, 20_000.0)
+                .change_from(&reference)
+                .format(COUNT),
+            "+20.0% [+19.3% … +20.7%]"
+        );
+    }
+
+    /// Zero means and references that aren't significantly above zero show
+    /// absolute changes, without a factor.
+    #[test]
+    fn changes_from_zero_means() {
+        let microseconds = Unit::new("µs", 1e-6);
+        let zero = stats(&[0.0, 0.0, 0.0]);
+        let some = stats(&[1e-6, 2e-6, 3e-6]);
+
+        // A zero reference shows the absolute difference with its interval.
+        let change = some.change_from(&zero);
+        assert_eq!(change.format(microseconds), "+2.0 µs [-0.5 µs … +4.5 µs]");
+        assert!(!change.is_significant());
+        assert_eq!(change.format_factor(Metric::TimeSystem), "");
+        let change = stats(&[2.0, 2.0]).change_from(&stats(&[0.0, 0.0]));
+        assert_eq!(change.format(COUNT), "+2.0");
+        assert!(change.is_significant());
+
+        // So does the other direction, because that reference isn't
+        // significantly above zero.
+        let change = zero.change_from(&some);
+        assert_eq!(change.format(microseconds), "-2.0 µs [-4.5 µs … +0.5 µs]");
+        assert!(!change.is_significant());
+
+        // A significant change from such a reference has no factor, because
+        // its ratio is unbounded.
+        let change = stats(&[400.0; 4]).change_from(&stats(&[10.0, 190.0, 10.0, 190.0]));
+        assert_eq!(change.format(COUNT), "+300.0 [+134.6 … +465.4]");
+        assert!(change.is_significant());
+        assert_eq!(change.format_factor(Metric::TimeWallClock), "");
+
+        // Two zero means are equal.
+        let change = zero.change_from(&zero);
+        assert_eq!(change.format(microseconds), "0");
+        assert!(!change.is_significant());
     }
 
     #[test]
@@ -486,20 +766,20 @@ mod tests {
         measurements.measurements[1].memory_peak_resident = Some(Information::new::<byte>(30.0));
         let stats = Metric::MemoryPeakResident.summarize(&measurements).unwrap();
         assert_eq!(stats.mean, 20.0);
-        assert_eq!(stats.change_from(&single), Some(100.0));
-        assert_eq!(stats.format_change_from(&single), "+100.0%");
-        assert_eq!(single.format_change_from(&stats), "-50.0%");
+        let bytes = Unit::new("B", 1.0);
+        assert_eq!(stats.change_from(&single).format(bytes), "+100.0%");
+        assert_eq!(single.change_from(&stats).format(bytes), "-50.0%");
         assert_eq!(
             Stats {
                 mean: 9.999,
                 ..single
             }
-            .format_change_from(&single),
+            .change_from(&single)
+            .format(bytes),
             "0.0%"
         );
         approx::assert_relative_eq!(stats.stddev.unwrap(), 200.0_f64.sqrt());
         let zero = Metric::TimeWallClock.summarize(&measurements).unwrap();
-        assert_eq!(zero.change_from(&zero), None);
-        assert_eq!(zero.format_change_from(&zero), "N/A");
+        assert_eq!(zero.change_from(&zero).format(bytes), "0");
     }
 }

@@ -109,10 +109,12 @@ fn test_markup_export_auto_ms() {
     ];
 
     insta::assert_snapshot!(get_output::<MarkdownExporter>(&results, None), @"
-    | Command | Mean Wall Time [ms] | Change | Factor |
+    | Command | Mean Wall Time [ms] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `sleep 0.1` | 110.0 ± 26.5 |  |  |
-    | `sleep 2` | 3000.0 ± 1000.0 | +2627.3% | (27.3x slower) |
+    | `sleep 2` | 3000.0 ± 1000.0 | +2627.3% [+1043.3% … +5257.3%] | (27.3x slower) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 
     insta::assert_snapshot!(get_output::<AsciidocExporter>(&results, None), @r#"
@@ -120,7 +122,7 @@ fn test_markup_export_auto_ms() {
     |===
     | Command
     | Mean Wall Time [ms]
-    | Change
+    | Δ (95% CI)
     | Factor
 
     | `sleep 0.1`
@@ -130,16 +132,20 @@ fn test_markup_export_auto_ms() {
 
     | `sleep 2`
     | 3000.0 ± 1000.0
-    | +2627.3%
+    | +2627.3% [+1043.3% … +5257.3%]
     | (27.3x slower)
     |===
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     "#);
 
     insta::assert_snapshot!(get_output::<OrgmodeExporter>(&results, None), @"
-    | Command  |  Mean Wall Time [ms] |  Change |  Factor |
+    | Command  |  Mean Wall Time [ms] |  Δ (95% CI) |  Factor |
     |--+--+--+--|
     | =sleep 0.1=  |  110.0 ± 26.5 |   |   |
-    | =sleep 2=  |  3000.0 ± 1000.0 |  +2627.3% |  (27.3x slower) |
+    | =sleep 2=  |  3000.0 ± 1000.0 |  +2627.3% [+1043.3% … +5257.3%] |  (27.3x slower) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 }
 
@@ -223,10 +229,12 @@ fn test_markup_export_auto_s() {
     ];
 
     insta::assert_snapshot!(get_output::<MarkdownExporter>(&results, None), @"
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `sleep 2` | 2.200 ± 0.100 |  |  |
-    | `sleep 0.1` | 0.200 ± 0.100 | -90.9% | (11.0x faster) |
+    | `sleep 0.1` | 0.200 ± 0.100 | -90.9% [-100.0% … -79.6%] | (11.0x faster) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 
     insta::assert_snapshot!(get_output::<AsciidocExporter>(&results, None), @r#"
@@ -234,7 +242,7 @@ fn test_markup_export_auto_s() {
     |===
     | Command
     | Mean Wall Time [s]
-    | Change
+    | Δ (95% CI)
     | Factor
 
     | `sleep 2`
@@ -244,16 +252,20 @@ fn test_markup_export_auto_s() {
 
     | `sleep 0.1`
     | 0.200 ± 0.100
-    | -90.9%
+    | -90.9% [-100.0% … -79.6%]
     | (11.0x faster)
     |===
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     "#);
 
     insta::assert_snapshot!(get_output::<OrgmodeExporter>(&results, None), @"
-    | Command  |  Mean Wall Time [s] |  Change |  Factor |
+    | Command  |  Mean Wall Time [s] |  Δ (95% CI) |  Factor |
     |--+--+--+--|
     | =sleep 2=  |  2.200 ± 0.100 |   |   |
-    | =sleep 0.1=  |  0.200 ± 0.100 |  -90.9% |  (11.0x faster) |
+    | =sleep 0.1=  |  0.200 ± 0.100 |  -90.9% [-100.0% … -79.6%] |  (11.0x faster) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 }
 
@@ -337,10 +349,12 @@ fn test_markup_export_manual_ms() {
     ];
 
     insta::assert_snapshot!(get_output::<MarkdownExporter>(&timing_results, Some(Unit { symbol: "ms", scale: 0.001 })), @"
-    | Command | Mean Wall Time [ms] | Change | Factor |
+    | Command | Mean Wall Time [ms] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `sleep 2` | 2200.0 ± 100.0 |  |  |
-    | `sleep 0.1` | 200.0 ± 100.0 | -90.9% | (11.0x faster) |
+    | `sleep 0.1` | 200.0 ± 100.0 | -90.9% [-100.0% … -79.6%] | (11.0x faster) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 
     insta::assert_snapshot!(get_output::<AsciidocExporter>(&timing_results, Some(Unit { symbol: "ms", scale: 0.001 })), @r#"
@@ -348,7 +362,7 @@ fn test_markup_export_manual_ms() {
     |===
     | Command
     | Mean Wall Time [ms]
-    | Change
+    | Δ (95% CI)
     | Factor
 
     | `sleep 2`
@@ -358,16 +372,20 @@ fn test_markup_export_manual_ms() {
 
     | `sleep 0.1`
     | 200.0 ± 100.0
-    | -90.9%
+    | -90.9% [-100.0% … -79.6%]
     | (11.0x faster)
     |===
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     "#);
 
     insta::assert_snapshot!(get_output::<OrgmodeExporter>(&timing_results, Some(Unit { symbol: "ms", scale: 0.001 })), @"
-    | Command  |  Mean Wall Time [ms] |  Change |  Factor |
+    | Command  |  Mean Wall Time [ms] |  Δ (95% CI) |  Factor |
     |--+--+--+--|
     | =sleep 2=  |  2200.0 ± 100.0 |   |   |
-    | =sleep 0.1=  |  200.0 ± 100.0 |  -90.9% |  (11.0x faster) |
+    | =sleep 0.1=  |  200.0 ± 100.0 |  -90.9% [-100.0% … -79.6%] |  (11.0x faster) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 }
 
@@ -450,10 +468,12 @@ fn test_markup_export_manual_s() {
     ];
 
     insta::assert_snapshot!(get_output::<MarkdownExporter>(&results, Some(Unit { symbol: "s", scale: 1.0 })), @"
-    | Command | Mean Wall Time [s] | Change | Factor |
+    | Command | Mean Wall Time [s] | Δ (95% CI) | Factor |
     |:---|---:|---:|:---|
     | `sleep 2` | 2.020 ± 0.010 |  |  |
-    | `sleep 0.1` | 0.120 ± 0.010 | -94.1% | (16.8x faster) |
+    | `sleep 0.1` | 0.120 ± 0.010 | -94.1% [-95.3% … -92.8%] | (16.8x faster) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     ");
 
     insta::assert_snapshot!(get_output::<AsciidocExporter>(&results, Some(Unit { symbol: "s", scale: 1.0 })), @r#"
@@ -461,7 +481,7 @@ fn test_markup_export_manual_s() {
     |===
     | Command
     | Mean Wall Time [s]
-    | Change
+    | Δ (95% CI)
     | Factor
 
     | `sleep 2`
@@ -471,8 +491,10 @@ fn test_markup_export_manual_s() {
 
     | `sleep 0.1`
     | 0.120 ± 0.010
-    | -94.1%
+    | -94.1% [-95.3% … -92.8%]
     | (16.8x faster)
     |===
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     "#);
 }

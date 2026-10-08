@@ -4,7 +4,7 @@ use anyhow::{ensure, Result};
 use colored::Colorize;
 
 use crate::benchmark::{benchmark_result::BenchmarkResult, measurement::Measurements};
-use crate::metric::MetricSelection;
+use crate::metric::{MetricSelection, CHANGE_LEGEND};
 use crate::output::console_writeln;
 
 // Reserve enough space for typical values and every supported unit suffix so
@@ -16,6 +16,7 @@ const MIN_CHANGE_WIDTH: usize = 14;
 const COMPACT_WIDTH_THRESHOLD: u16 = 110;
 
 /// Print a completed benchmark immediately, comparing every metric with benchmark 1.
+/// The report of benchmark 2, the first with comparisons, ends with a legend.
 pub fn print(
     number: usize,
     name: &str,
@@ -43,9 +44,11 @@ pub fn print(
         header[1] = "Value".to_owned();
     }
     if comparison {
-        header.extend([String::new(), String::new()]);
+        header.extend(["Δ (95% CI)".to_owned(), String::new()]);
     }
-    let mut rows = vec![(header, "")];
+    // Each row has its cells, its unit, and whether a significant change is a
+    // decrease.
+    let mut rows = vec![(header, "", None)];
     for selection in metrics {
         let Some(summary) = selection.metric.summarize(measurements) else {
             ensure!(
@@ -74,14 +77,18 @@ pub fn print(
             row.push(unit.format_value(summary.min));
             row.push(unit.format_value(summary.max));
         }
+        let mut decrease = None;
         if comparison {
-            row.push(baseline.as_ref().map_or_else(
-                || "N/A".to_owned(),
-                |baseline| summary.format_change_from(baseline),
-            ));
-            row.push(baseline.as_ref().map_or_else(String::new, |baseline| {
-                summary.format_factor_from(baseline, selection.metric)
-            }));
+            let change = baseline
+                .as_ref()
+                .map(|baseline| summary.change_from(baseline));
+            row.push(change.map_or_else(|| "N/A".to_owned(), |change| change.format(unit)));
+            row.push(
+                change.map_or_else(String::new, |change| change.format_factor(selection.metric)),
+            );
+            decrease = change
+                .filter(|change| change.is_significant())
+                .map(|change| change.mean < change.reference_mean);
         }
         rows.push((
             row,
@@ -90,13 +97,14 @@ pub fn print(
             } else {
                 unit.symbol
             },
+            decrease,
         ));
     }
     // Align numbers and unit suffixes independently so mixed units do not shift
     // the values or the ± and … separators.
     let unit_width = rows
         .iter()
-        .map(|(_, unit)| unit.chars().count())
+        .map(|(_, unit, _)| unit.chars().count())
         .max()
         .unwrap()
         .max(MIN_UNIT_WIDTH);
@@ -110,7 +118,7 @@ pub fn print(
         .map(|column| {
             let width = rows
                 .iter()
-                .map(|(row, _)| row[column].chars().count())
+                .map(|(row, _, _)| row[column].chars().count())
                 .max()
                 .unwrap();
             if column == 0 {
@@ -139,12 +147,12 @@ pub fn print(
         )
         .dimmed()
     )?;
-    for (index, (row, unit)) in rows.iter().enumerate() {
+    for (index, (row, unit, decrease)) in rows.iter().enumerate() {
         let mut line = String::new();
         for (column, value) in row.iter().enumerate() {
             let is_factor = comparison && column == row.len() - 1;
             let is_change = comparison && column >= row.len() - 2;
-            if index == 0 && is_change {
+            if index == 0 && is_factor {
                 break;
             }
             if column > 0 {
@@ -162,12 +170,11 @@ pub fn print(
                 value.clone()
             };
             let styled = if is_change {
-                if row[row.len() - 2].starts_with('-') {
-                    text.green().to_string()
-                } else if row[row.len() - 2].starts_with('+') {
-                    text.red().to_string()
-                } else {
-                    text.normal().to_string()
+                // Color only significant changes, so that noise looks neutral.
+                match decrease {
+                    Some(true) => text.green().to_string(),
+                    Some(false) => text.red().to_string(),
+                    None => text.normal().to_string(),
                 }
             } else if column == 1 || column == 2 {
                 text.green().to_string()
@@ -199,6 +206,13 @@ pub fn print(
             } else {
                 line.normal()
             }
+        )?;
+    }
+    if comparison && number == 1 {
+        console_writeln!(
+            stdout,
+            "  {}",
+            format!("{CHANGE_LEGEND}; colored if significant (Welch's t-test, p < 0.05)").dimmed()
         )?;
     }
     Ok(())
