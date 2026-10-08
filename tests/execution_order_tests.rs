@@ -538,3 +538,154 @@ fn setup_separate_prepare_reference_separate_conclude_cleanup_combined() {
         .expect_output("cleanup")
         .run();
 }
+
+/// Run hyperfine with `--interleave` and the given arguments, in which
+/// `log:TEXT` stands for a shell command that appends TEXT and the current
+/// `$HYPERFINE_ITERATION` to a log, and return the logged lines.
+fn interleaved_log(interleave: bool, args: &[&str]) -> Vec<String> {
+    let tempdir = tempdir().unwrap();
+    let path = tempdir.path().join("output.log");
+    let iteration = if cfg!(windows) {
+        "%HYPERFINE_ITERATION%"
+    } else {
+        "$HYPERFINE_ITERATION"
+    };
+
+    // Run the benchmark, writing each logged line with its iteration.
+    let mut cmd = hyperfine();
+    cmd.arg("-S");
+    if interleave {
+        cmd.arg("--interleave");
+    }
+    for arg in args {
+        match arg.strip_prefix("log:") {
+            Some(text) => cmd.arg(format!(
+                "echo {text} {iteration} >> \"{}\"",
+                path.to_string_lossy()
+            )),
+            None => cmd.arg(arg),
+        };
+    }
+    cmd.assert().success();
+
+    // cmd.exe's echo keeps the space before the redirection.
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect()
+}
+
+/// Split a log into rounds of `size` lines and sort each round.
+fn sorted_rounds(log: &[String], size: usize) -> Vec<Vec<String>> {
+    log.chunks(size)
+        .map(|round| {
+            let mut round = round.to_vec();
+            round.sort();
+            round
+        })
+        .collect()
+}
+
+/// Every round is a permutation of the commands, warmup rounds first, and
+/// each command counts its own iterations.
+#[test]
+fn interleaved_rounds_are_permutations_of_the_commands() {
+    let log = interleaved_log(true, &["--runs=3", "--warmup=2", "log:A", "log:B", "log:C"]);
+    let expected: Vec<Vec<String>> = ["warmup-0", "warmup-1", "0", "1", "2"]
+        .iter()
+        .map(|iteration| {
+            ["A", "B", "C"]
+                .iter()
+                .map(|name| format!("{name} {iteration}"))
+                .collect()
+        })
+        .collect();
+    assert_eq!(sorted_rounds(&log, 3), expected);
+}
+
+/// Prepare and conclude commands run right before and after their command's
+/// run, whether they are shared or given per command.
+#[test]
+fn interleaved_prepare_and_conclude_stay_with_their_run() {
+    for per_command in [false, true] {
+        let mut args = vec!["--runs=2", "--warmup=1"];
+        if per_command {
+            args.extend(["--prepare", "log:prepare-A", "--prepare", "log:prepare-B"]);
+            args.extend([
+                "--conclude",
+                "log:conclude-A",
+                "--conclude",
+                "log:conclude-B",
+            ]);
+        } else {
+            args.extend(["--prepare", "log:prepare", "--conclude", "log:conclude"]);
+        }
+        args.extend(["log:A", "log:B"]);
+        let log = interleaved_log(true, &args);
+
+        // Every run is a prepare, run, conclude triple of one command.
+        assert_eq!(log.len(), 3 * 3 * 2, "{:?}", log);
+        for triple in log.chunks(3) {
+            let (name, iteration) = triple[1].split_once(' ').unwrap();
+            let suffix = if per_command {
+                format!("-{name}")
+            } else {
+                String::new()
+            };
+            assert_eq!(
+                triple,
+                [
+                    format!("prepare{suffix} {iteration}"),
+                    format!("{name} {iteration}"),
+                    format!("conclude{suffix} {iteration}"),
+                ],
+                "{:?}",
+                log
+            );
+        }
+        let runs: Vec<String> = log.iter().skip(1).step_by(3).cloned().collect();
+        let expected: Vec<Vec<String>> = ["warmup-0", "0", "1"]
+            .iter()
+            .map(|iteration| vec![format!("A {iteration}"), format!("B {iteration}")])
+            .collect();
+        assert_eq!(sorted_rounds(&runs, 2), expected);
+    }
+}
+
+/// Parameter values are interleaved like separate commands.
+#[test]
+fn interleaves_parameter_values() {
+    let log = interleaved_log(true, &["--runs=2", "-L", "x", "1,2,3", "log:X{x}"]);
+    let expected: Vec<Vec<String>> = ["0", "1"]
+        .iter()
+        .map(|iteration| {
+            (1..=3)
+                .map(|value| format!("X{value} {iteration}"))
+                .collect()
+        })
+        .collect();
+    assert_eq!(sorted_rounds(&log, 3), expected);
+}
+
+/// A single run per command is a single round.
+#[test]
+fn interleaves_single_runs() {
+    let log = interleaved_log(true, &["--runs=1", "log:A", "log:B"]);
+    assert_eq!(sorted_rounds(&log, 2), [["A 0", "B 0"]]);
+}
+
+/// With a single command, interleaving changes nothing.
+#[test]
+fn interleaving_a_single_command_keeps_the_sequential_order() {
+    let args = [
+        "--runs=3",
+        "--warmup=2",
+        "--prepare",
+        "log:prepare",
+        "--conclude",
+        "log:conclude",
+        "log:A",
+    ];
+    assert_eq!(interleaved_log(true, &args), interleaved_log(false, &args));
+}

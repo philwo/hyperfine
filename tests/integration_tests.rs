@@ -1680,3 +1680,121 @@ fn json_export_parameterized_with_reference() {
         "sleep {duration}",
     ]));
 }
+
+/// --interleave can't keep --setup and --cleanup around one command's runs.
+#[test]
+fn interleave_conflicts_with_setup_and_cleanup() {
+    for option in ["--setup", "--cleanup"] {
+        hyperfine()
+            .args(["--interleave", option, "echo", "echo a"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
+/// Interleaved commands all perform as many runs as the slowest one needs.
+#[test]
+fn interleaved_commands_perform_the_slowest_commands_run_count() {
+    for (args, runs) in [(&[][..], "30 runs"), (&["--min-runs=50"][..], "50 runs")] {
+        let output = hyperfine_debug()
+            .args(["--interleave", "--style=basic", "--metrics=time_wall_clock"])
+            .args(args)
+            .args(["sleep 0.01", "sleep 0.1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.matches(runs).count(), 2, "{}", stdout);
+    }
+}
+
+/// With fixed run counts, interleaving changes only the order of runs, so
+/// reports and exports stay the same.
+#[test]
+fn interleaving_keeps_reports_and_exports() {
+    for args in [
+        &["sleep 1", "sleep 2", "sleep 1.5"][..],
+        &["-P", "x", "1", "3", "sleep {x}"][..],
+    ] {
+        let run = |interleave: bool| {
+            let mut command = hyperfine_debug();
+            if interleave {
+                command.arg("--interleave");
+            }
+            let output = command
+                .args(["--style=basic", "--runs=3", "--warmup=1"])
+                .args(["--export-markdown=-", "--export-json=-"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{:?}", output);
+            // Only the JSON start time and arguments differ.
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            stdout
+                .lines()
+                .filter(|line| !line.contains("\"start_time\""))
+                .filter(|line| line.trim() != "\"--interleave\",")
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(run(true), run(false));
+    }
+}
+
+/// File exports contain every result, in input order.
+#[test]
+fn interleaved_results_are_exported_to_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("results.json");
+    hyperfine_debug()
+        .args(["--interleave", "--style=none", "--runs=2", "--export-json"])
+        .arg(&path)
+        .args(["sleep 3", "sleep 1", "sleep 2"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let commands: Vec<&str> = json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(commands, ["sleep 3", "sleep 1", "sleep 2"]);
+}
+
+/// Each interleaved command reports its own failures, iterations, and output.
+#[cfg(unix)]
+#[test]
+fn interleaved_commands_keep_their_own_state() {
+    // A failure that is ignored is reported once, for its command.
+    hyperfine()
+        .args(["-S", "--interleave", "--runs=3", "-i", "true", "exit 1"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Ignoring non-zero exit code").count(1));
+
+    // A failure names the iteration of the failing command.
+    hyperfine()
+        .args(["-S", "--interleave", "--runs=4", "true"])
+        .arg("test $HYPERFINE_ITERATION -ne 2")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "terminated with non-zero exit code 1 in benchmark iteration 2.",
+        ));
+
+    // Output goes to each command's own file.
+    let directory = tempfile::tempdir().unwrap();
+    let output = |name: &str| directory.path().join(name);
+    hyperfine()
+        .args(["--interleave", "--runs=2", "--output"])
+        .arg(output("a.txt"))
+        .arg("--output")
+        .arg(output("b.txt"))
+        .args(["echo a", "echo b"])
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_to_string(output("a.txt")).unwrap(), "a\n");
+    assert_eq!(std::fs::read_to_string(output("b.txt")).unwrap(), "b\n");
+}

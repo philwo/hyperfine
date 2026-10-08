@@ -2,6 +2,7 @@
 
 ## Features
 
+- Add `--interleave` to run the commands in rounds, in a new random order each round, instead of one after the other, so that slow changes of the system affect all commands alike, see #21 and [Interleaving commands](README.md#interleaving-commands).
 - Record the command-line arguments, kernel release, CPU model, and number of online logical CPUs in the metadata of JSON exports.
 
 ## Changes

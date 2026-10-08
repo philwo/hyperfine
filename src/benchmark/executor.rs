@@ -450,11 +450,24 @@ impl Executor for ShellExecutor<'_> {
 #[derive(Clone)]
 pub struct MockExecutor {
     shell: Option<String>,
+    /// The command lines run so far, in order.
+    #[cfg(test)]
+    runs: std::cell::RefCell<Vec<String>>,
 }
 
 impl MockExecutor {
     pub fn new(shell: Option<String>) -> Self {
-        MockExecutor { shell }
+        MockExecutor {
+            shell,
+            #[cfg(test)]
+            runs: Default::default(),
+        }
+    }
+
+    /// Return the command lines run so far, in order.
+    #[cfg(test)]
+    pub fn runs(&self) -> Vec<String> {
+        self.runs.borrow().clone()
     }
 
     fn extract_time<S: AsRef<str>>(sleep_command: S) -> Time {
@@ -477,6 +490,9 @@ impl Executor for MockExecutor {
         _command_failure_action: Option<CmdFailureAction>,
         _output_policy: &CommandOutputPolicy,
     ) -> Result<Measurement> {
+        #[cfg(test)]
+        self.runs.borrow_mut().push(command.get_command_line());
+
         #[cfg(unix)]
         let exit_status = {
             use std::os::unix::process::ExitStatusExt;

@@ -77,10 +77,38 @@ meaningless. The change is then shown as an absolute difference in the metric's 
 `+2.0 µs [-0.5 µs … +4.5 µs]`. With a single run of either command, a change has no interval
 and is never significant.
 
-The test assumes that runs are independent. hyperfine runs all runs of one command before the
-next, so slow drift of the system, such as thermal throttling, frequency scaling, or background
-activity, can make identical commands differ significantly over thousands of runs. Be suspicious
-of small but significant differences between commands that should perform the same.
+The test assumes that runs are independent. By default, hyperfine runs all runs of one command
+before the next, so slow drift of the system, such as thermal throttling, frequency scaling, or
+background activity, can make identical commands differ significantly over thousands of runs. Be
+suspicious of small but significant differences between commands that should perform the same,
+and use `--interleave` for such comparisons.
+
+### Interleaving commands
+
+With `--interleave`, hyperfine runs the commands in rounds instead of one after the other: each
+round performs one run of every command, in a new random order, so that slow changes of the
+system affect all commands alike:
+```sh
+hyperfine --interleave --warmup 3 './baseline' './candidate'
+```
+
+All commands perform the same number of runs: the number that the slowest command needs to fill
+the benchmarking time, within `--runs`, `--min-runs`, and `--max-runs`. So a fast command next to
+a slow one gets fewer runs than it would get alone: a 1 ms command next to a 100 ms command gets
+about 30 runs (3 s / 100 ms), only 30 ms of measurements. Use `--min-runs` to raise the count.
+
+Warmup runs are interleaved as well, so `--warmup` warms up every command before the first
+measured round. `--prepare` and `--conclude` run right before and after each run of their
+command, and `--setup` and `--cleanup` can't be combined with `--interleave`. The reports follow
+after the last round, in input order, so a failure or Ctrl-C leaves no partial results.
+
+To compare Git branches, build each branch in a worktree of its own, or build binaries
+beforehand, and interleave those:
+```sh
+hyperfine --interleave -L wt main,feature '{wt}/bin/tool'
+```
+Switching branches with `--prepare 'git switch ...'` instead would run before every single run
+and change file modification times.
 
 hyperfine warns about statistical outliers, runs far from the median of the primary metric, if
 they shift its mean by at least 1% of the mean without them. A slow first run gets its own

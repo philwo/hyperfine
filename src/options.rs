@@ -226,6 +226,10 @@ pub struct Options {
 
     /// The `all` preset displays only metrics with complete measurements.
     pub skip_unavailable_metrics: bool,
+
+    /// Whether to run the commands in rounds, in a random order each round,
+    /// instead of one after the other.
+    pub interleave: bool,
 }
 
 impl Default for Options {
@@ -246,6 +250,7 @@ impl Default for Options {
                 .expect("valid default metrics"),
             skip_unavailable_metrics: false,
             command_input_policy: CommandInputPolicy::Null,
+            interleave: false,
         }
     }
 }
@@ -296,6 +301,8 @@ impl Options {
             .map(|values| values.map(String::from).collect::<Vec<String>>());
 
         options.cleanup_command = matches.get_one::<String>("cleanup").map(String::from);
+
+        options.interleave = matches.get_flag("interleave");
 
         options.command_output_policies = if matches.get_flag("show-output") {
             vec![CommandOutputPolicy::Inherit]

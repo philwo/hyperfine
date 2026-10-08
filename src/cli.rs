@@ -216,6 +216,20 @@ fn build_command() -> Command {
                 ),
         )
         .arg(
+            Arg::new("interleave")
+                .long("interleave")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["setup", "cleanup"])
+                .help(
+                    "Run the commands in rounds instead of one after the other: every round \
+                     performs one run of each command, in a new random order, so that slow \
+                     changes of the system, such as thermal throttling, affect all commands \
+                     alike. All commands perform the number of runs that the slowest command \
+                     needs; use --min-runs to raise it. Warmup runs are interleaved, too. This \
+                     option conflicts with --setup and --cleanup.",
+                ),
+        )
+        .arg(
             Arg::new("parameter-scan")
                 .long("parameter-scan")
                 .short('P')

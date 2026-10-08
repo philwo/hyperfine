@@ -21,6 +21,7 @@ hyperfine \- command\-line benchmarking tool
 .IR CMD ]
 .RB [ \-\-cleanup
 .IR CMD ]
+.RB [ \-\-interleave ]
 .RB [ \-\-parameter\-scan
 .IR VAR
 .IR MIN
@@ -139,6 +140,17 @@ command to be benchmarked. This is useful if the commands to be benchmarked
 produce artifacts that need to be cleaned up. It only runs once per series of
 benchmark runs, as opposed to the \fB\-\-conclude\fR option which runs after
 every run.
+.HP
+\fB\-\-interleave\fR
+.IP
+Run the commands in rounds instead of one after the other: every round performs
+one run of each command, in a new random order, so that slow changes of the
+system, such as thermal throttling, affect all commands alike. All commands
+perform the number of runs that the slowest command needs; use
+\fB\-\-min\-runs\fR to raise it. Warmup runs are interleaved, too, and
+\fB\-\-prepare\fR and \fB\-\-conclude\fR run right before and after each run of
+their command. Reports follow after the last round. This option conflicts with
+\fB\-\-setup\fR and \fB\-\-cleanup\fR.
 .HP
 \fB\-P\fR, \fB\-\-parameter\-scan\fR \fIVAR\fP \fIMIN\fP \fIMAX\fP
 .IP
