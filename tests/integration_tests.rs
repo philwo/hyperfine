@@ -407,6 +407,139 @@ fn requires_explicit_shell_for_shell_syntax() {
         .stdout(predicate::str::contains("before && echo after"));
 }
 
+/// Attached operators and expansions would run literally, so they need an
+/// explicit choice, while explicit shells keep interpreting their command.
+#[test]
+fn requires_explicit_shell_for_attached_operators_and_expansions() {
+    let expansion = if cfg!(windows) {
+        "%HYPERFINE_TEST%"
+    } else {
+        "$HYPERFINE_TEST"
+    };
+    for (command, message) in [
+        (
+            "echo hi>out".to_owned(),
+            "contains unquoted shell syntax ('hi>out')".to_owned(),
+        ),
+        (
+            format!("echo {expansion}"),
+            format!("contains a shell expansion ('{expansion}')"),
+        ),
+    ] {
+        // cmd.exe keeps undefined variables as typed, so define it.
+        hyperfine()
+            .args(["--runs=1", "--env=HYPERFINE_TEST=x", &command])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(message))
+            .stderr(predicate::str::contains("-N / --shell=none"));
+    }
+
+    // An explicit shell interprets its own command string.
+    let command = if cfg!(windows) {
+        "cmd /c echo %HYPERFINE_TEST% >NUL & echo %HYPERFINE_TEST%"
+    } else {
+        r#"sh -c "echo $HYPERFINE_TEST >/dev/null; echo $HYPERFINE_TEST""#
+    };
+    hyperfine()
+        .args(["--runs=1", "--show-output", "--command-name=explicit"])
+        .args(["--env", "HYPERFINE_TEST=expanded", command])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("expanded"))
+        .stdout(predicate::str::contains("HYPERFINE_TEST").not());
+}
+
+/// On Windows, `%NAME%` is an expansion only if NAME is defined for the
+/// command, in hyperfine's environment or by the command's `--env`, because
+/// cmd.exe keeps undefined ones as typed.
+#[cfg(windows)]
+#[test]
+fn rejects_only_expansions_of_defined_variables_on_windows() {
+    // Inherited and per-command variables, referenced in any case.
+    for (args, word) in [
+        (
+            vec!["findstr /L x %hyperfine_inherited%"],
+            "%hyperfine_inherited%",
+        ),
+        (
+            vec!["--env=HYPERFINE_OWN=x", "findstr /L x %Hyperfine_Own%"],
+            "%Hyperfine_Own%",
+        ),
+    ] {
+        hyperfine()
+            .env("HYPERFINE_INHERITED", "x")
+            .arg("--runs=1")
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "contains a shell expansion ('{word}')"
+            )));
+    }
+
+    // Variables that are undefined for the command run without a shell; they
+    // make findstr fail on the literal file name.
+    hyperfine()
+        .env_remove("A")
+        .env_remove("h")
+        .args(["--runs=1", "-i"])
+        .args(["--env=A=x", "findstr /L x %h%"])
+        .args(["--env=B=x", "findstr /L x %A%"])
+        .assert()
+        .success();
+}
+
+/// With -N, shell syntax is passed on literally.
+#[cfg(unix)]
+#[test]
+fn passes_shell_syntax_literally_with_explicit_no_shell() {
+    hyperfine()
+        .args(["-N", "--runs=1", "--show-output", "echo $HOME 2>&1"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("$HOME 2>&1"));
+}
+
+/// A failing command with syntax that ran literally gets a hint to use -S.
+#[cfg(unix)]
+#[test]
+fn suggests_a_shell_when_shell_syntax_ran_literally() {
+    // A glob that ls received literally.
+    hyperfine()
+        .args(["--runs=1", "ls nonexistent-*.txt"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "It contains shell syntax ('nonexistent-*.txt') that was passed on literally \
+             without a shell. Use '-S'/'--shell=default' to interpret it.",
+        ))
+        .stderr(predicate::str::contains("--ignore-failure").not());
+
+    // A program name that includes an operator.
+    hyperfine()
+        .args(["-N", "--runs=1", "true;false"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Failed to run command 'true;false': No such file or directory",
+        ))
+        .stderr(predicate::str::contains("Use '-S'/'--shell=default'"));
+}
+
+/// A cmd.exe builtin can't run without a shell, so its failure suggests -S.
+#[cfg(windows)]
+#[test]
+fn suggests_a_shell_for_cmd_builtins() {
+    // Unlike dir, which MSYS2 and Git for Windows also ship as a program, ver
+    // exists only as a builtin.
+    hyperfine()
+        .args(["--runs=1", "ver"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("It runs a cmd.exe builtin"));
+}
+
 #[test]
 fn fails_for_unknown_command() {
     hyperfine()

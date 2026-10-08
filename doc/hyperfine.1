@@ -221,6 +221,11 @@ select the platform shell (sh on Unix, cmd.exe on Windows). Finally, this can al
 set to "none" to disable the shell. In this case, benchmarked commands will be
 executed directly. They can still have arguments, but more complex
 things like "sleep 0.1; sleep 0.2" are not possible without a shell.
+When this option is omitted, commands with unquoted shell operators (also
+attached ones such as ">/dev/null") or expansions ("$HOME"; on Windows "%NAME%" of a defined variable)
+are rejected, unless an explicitly invoked shell ("sh \-c", "cmd /c",
+"pwsh \-Command") interprets them; use \fB\-S\fR to interpret them or
+\fB\-N\fR to pass them on literally.
 Setup, prepare, conclude, and cleanup commands always use a shell: the selected
 shell, or the platform shell when this option is omitted or set to "none".
 .HP

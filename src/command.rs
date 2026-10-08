@@ -122,6 +122,26 @@ impl<'a> Command<'a> {
             .map(move |(name, value)| (name.as_str(), self.replace_parameters_in(value)))
     }
 
+    /// Whether a variable is set when the command runs: by hyperfine's own
+    /// environment, by the command's `--env` assignments, or by hyperfine for
+    /// every run. Names are case-insensitive on Windows.
+    pub fn defines_variable(&self, name: &str) -> bool {
+        let matches = |key: &str| {
+            if cfg!(windows) {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                key == name
+            }
+        };
+        let set_by_hyperfine = [
+            "HYPERFINE_ITERATION",
+            "HYPERFINE_RANDOMIZED_ENVIRONMENT_OFFSET",
+        ];
+        set_by_hyperfine.iter().any(|key| matches(key))
+            || self.environment.iter().any(|(key, _)| matches(key))
+            || std::env::var_os(name).is_some()
+    }
+
     pub fn with_environment_from(mut self, command: &Command<'_>) -> Self {
         self.environment = command.environment.clone();
         self

@@ -3,6 +3,7 @@
 ## Changes
 
 - Show the 95% confidence interval of every change in the terminal and in Markdown, AsciiDoc, and org-mode exports, for example `-28.2% [-28.6% … -27.9%]`, computed with Welch's t-test and Fieller's method so that it accounts for the noise of the first command's mean, and color changes and show factors only if they are significant at the 5% level. Before, noise between identical commands, such as `+1.1%`, was colored like a regression. Changes from a mean that is zero or not significantly above zero are now shown as absolute differences, such as `+2.0 µs [-0.5 µs … +4.5 µs]`, instead of `N/A` or a meaningless percentage, and the markup column is called `Δ (95% CI)`. See [Reading comparisons](README.md#reading-comparisons).
+- Without an explicit shell choice, also reject commands with operators attached to a word (`>/dev/null`, `2>&1`) and with expansions (`$HOME`, or on Windows `%NAME%` of a defined variable), which ran literally before. When a command run without a shell fails and contains shell syntax such as a glob, or is a `cmd.exe` builtin, suggest `-S` instead of `--ignore-failure`. A shell that the command runs explicitly, as in `sh -c "..."`, still interprets its command string. See [Intermediate shell](README.md#intermediate-shell).
 
 ## Bugfixes
 

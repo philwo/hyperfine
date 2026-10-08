@@ -153,9 +153,26 @@ Shell syntax such as pipes, redirections, environment-variable expansion, `*`, a
 This avoids shell startup overhead and the noise from correcting for it, especially for fast commands
 (< 5 ms).
 
-Commands containing unquoted, standalone shell operators such as `&&` or `>` require an explicit
-choice: use `-S` / `--shell=default` to interpret shell syntax, or `-N` / `--shell=none` to pass
-the operators as literal arguments.
+Commands with shell syntax that would silently behave differently without a shell require an
+explicit choice: use `-S` / `--shell=default` to interpret shell syntax, or `-N` / `--shell=none`
+to pass it on as literal arguments. This applies to unquoted operators such as `&&`, `|`, `;`,
+`&`, or `>`, also when attached to a word (`>/dev/null`, `2>&1`), and to expansions such as
+`$HOME`, `${VAR}`, `$(cmd)`, or backticks, unquoted or in double quotes (on Windows, where `-S`
+selects `cmd.exe`: `%NAME%` if `NAME` is set in hyperfine's environment or by `--env`, because
+`cmd.exe` keeps other ones as typed). Globs (`*`, `?`, `[...]`), a leading `~`, and braces
+(`{a,b}`) are passed on literally without an error, but if the command then fails, hyperfine
+suggests `-S` instead of `--ignore-failure`. On Windows, it does the same when a `cmd.exe` builtin
+such as `dir` can't be started.
+
+A shell that the command runs explicitly interprets its own command string, so that part isn't
+checked: the argument after `-c` for `sh`, `bash`, `dash`, `zsh`, `ksh`, and `fish`, and
+everything after `/c` or `/k` for `cmd` and after `-Command` (`-c`) for PowerShell. The shell must
+be the program that runs, possibly behind `env`, `nice`, or `taskset`, so this works without `-S`:
+```sh
+hyperfine 'taskset -c 0 sh -c "make >/dev/null"'
+```
+Words after the command string, such as positional parameters or redirections, are still
+checked, because no shell interprets them. For anything else, `-N` passes the command on as is.
 
 To enable shell syntax, use `-S` (an alias for `--shell=default`). This selects `sh`
 on Unix (resolved through `PATH`) or `cmd.exe` on Windows:

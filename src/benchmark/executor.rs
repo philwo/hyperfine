@@ -9,10 +9,11 @@ use crate::metric::MetricSelection;
 use crate::options::{CmdFailureAction, CommandOutputPolicy, Options, OutputStyleOption, Shell};
 use crate::output::progress_bar::get_progress_bar;
 use crate::quantity::{second, Information, Time, Zero};
+use crate::shell_syntax;
 use crate::timer::{execute_and_measure, Collection};
 use crate::util::randomized_environment_offset;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 
 #[derive(Clone, Copy)]
 pub enum BenchmarkIteration {
@@ -60,6 +61,43 @@ fn collection(
     }
 }
 
+/// Hints that replace the generic advice when a command fails.
+#[derive(Debug, Default, PartialEq)]
+struct FailureHints {
+    /// The hint for a command that could not be started.
+    spawn: Option<String>,
+    /// The hint for a command that exited with a failure.
+    exit: Option<String>,
+}
+
+impl FailureHints {
+    /// Return hints for a command run without a shell: shell syntax in it was
+    /// passed on literally, which likely caused the failure, and on Windows,
+    /// cmd.exe builtins can't be started as programs.
+    fn without_shell(command: &Command<'_>) -> Self {
+        let command_line = command.get_command_line();
+        let syntax = shell_syntax::find(&command_line, |name| command.defines_variable(name))
+            .into_iter()
+            .next()
+            .map(|syntax| {
+                format!(
+                "It contains shell syntax ('{}') that was passed on literally without a shell. \
+                 Use '-S'/'--shell=default' to interpret it.",
+                syntax.word()
+            )
+            });
+        let builtin = (cfg!(windows) && shell_syntax::runs_cmd_builtin(&command_line)).then(|| {
+            "It runs a cmd.exe builtin, which isn't a program. Use '-S'/'--shell=default' \
+             to run it in cmd.exe."
+                .to_owned()
+        });
+        Self {
+            spawn: builtin.or_else(|| syntax.clone()),
+            exit: syntax,
+        }
+    }
+}
+
 pub trait Executor {
     /// Run the given command and measure the execution time
     fn run_command_and_measure(
@@ -98,6 +136,7 @@ pub trait Executor {
     fn time_overhead(&self) -> Time;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_command_and_measure_common(
     mut command: std::process::Command,
     iteration: BenchmarkIteration,
@@ -106,6 +145,7 @@ fn run_command_and_measure_common(
     command_output_policy: &CommandOutputPolicy,
     command_name: &str,
     collection: &Collection,
+    hints: &FailureHints,
 ) -> Result<Measurement> {
     let stdin = options.command_input_policy.get_stdin()?;
     let (stdout, stderr) = command_output_policy.get_stdout_stderr()?;
@@ -120,8 +160,13 @@ fn run_command_and_measure_common(
         command.env("HYPERFINE_ITERATION", value);
     }
 
-    let measurement = execute_and_measure(command, collection)
-        .with_context(|| format!("Failed to run command '{command_name}'"))?;
+    let measurement = execute_and_measure(command, collection).map_err(|error| {
+        let error = error.context(format!("Failed to run command '{command_name}'"));
+        match &hints.spawn {
+            Some(hint) => anyhow!("{error:#}. {hint}"),
+            None => error,
+        }
+    })?;
 
     if !measurement.exit_status.success() {
         use crate::util::exit_code::extract_exit_code;
@@ -156,11 +201,16 @@ fn run_command_and_measure_common(
                 || "was terminated by a signal".to_owned(),
                 |code| format!("terminated with non-zero exit code {code}"),
             );
-            let hint = if show_ignore_failure_hint {
-                " Use the '-i'/'--ignore-failure' option if you want to ignore this. \
-                 Alternatively, use the '--show-output' option to debug what went wrong."
-            } else {
-                " Use the '--show-output' option to debug what went wrong."
+            let hint = match &hints.exit {
+                Some(hint) => format!(
+                    " {hint} Alternatively, use the '--show-output' option to debug what went wrong."
+                ),
+                None if show_ignore_failure_hint => {
+                    " Use the '-i'/'--ignore-failure' option if you want to ignore this. \
+                     Alternatively, use the '--show-output' option to debug what went wrong."
+                        .to_owned()
+                }
+                None => " Use the '--show-output' option to debug what went wrong.".to_owned(),
             };
             bail!("Command '{command_name}' {cause} in {when}.{hint}");
         }
@@ -195,6 +245,7 @@ impl Executor for RawExecutor<'_> {
             output_policy,
             &command.get_command_line(),
             &collection(Role::Benchmarked, iteration, &self.options.metrics),
+            &FailureHints::without_shell(command),
         )
     }
 
@@ -265,6 +316,7 @@ impl<'a> ShellExecutor<'a> {
             output_policy,
             &command.get_command_line(),
             &collection(role, iteration, &self.options.metrics),
+            &FailureHints::default(),
         )?;
 
         // Subtract shell spawning time

@@ -12,6 +12,7 @@ use command::Commands;
 use error::ConsoleOutputError;
 use export::ExportManager;
 use options::{ExecutorKind, Options};
+use shell_syntax::Syntax;
 
 use anyhow::{bail, Result};
 use colored::*;
@@ -55,16 +56,24 @@ fn run() -> Result<()> {
                      Alternatively, use -S / --shell=default to run the command in a shell."
                 );
             }
-            if let Some(operator) = shell_syntax::first_unquoted_operator(&command_line) {
+            if let Some(syntax) =
+                shell_syntax::find(&command_line, |name| command.defines_variable(name))
+                    .into_iter()
+                    .find(Syntax::is_rejected)
+            {
                 bail!(
                     concat!(
-                        "Command '{command_line}' contains unquoted shell syntax ('{operator}').\n",
+                        "Command '{command_line}' contains {description} ('{word}').\n",
                         "Explicitly choose how to execute it:\n",
                         "  -S / --shell=default  Interpret shell syntax.\n",
-                        "  -N / --shell=none     Run directly, passing '{operator}' as a literal argument.",
+                        "  -N / --shell=none     Run directly, passing '{word}' as a literal argument.",
                     ),
                     command_line = command_line,
-                    operator = operator,
+                    description = match syntax {
+                        Syntax::Expansion(_) => "a shell expansion",
+                        _ => "unquoted shell syntax",
+                    },
+                    word = syntax.word(),
                 );
             }
         }
