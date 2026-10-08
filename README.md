@@ -273,9 +273,14 @@ The following metrics are available:
 
   - Linux/macOS: Peak resident set size (RSS). This is the largest per-process peak among the
     command and child processes (whose usage is collected when their parents wait for them),
-    *not the simultaneous total memory of the full process tree*. On Linux, measuring commands
-    with a very small peak RSS (below the peak inherited from hyperfine at startup, which can
-    be a few MiB) will currently result in that inherited value being reported instead.
+    *not the simultaneous total memory of the full process tree*.
+  - Linux: Small peaks are unreliable for two reasons. Starting a command carries hyperfine's
+    own peak (a few MiB) over into it, so a command with a smaller peak can report hyperfine's
+    instead. And since Linux 6.2, the kernel keeps resident memory in counters that each CPU
+    updates in batches of up to `max(32, 2 × online CPUs)` pages, and the peak that hyperfine
+    receives reads them approximately, so it can also be too low, down to 0 B for small commands
+    on hosts with hundreds of CPUs. hyperfine warns about peaks that are at or below its own
+    peak memory, and once per session on hosts where that batch is 1 MiB or more.
   - Windows: Currently not supported.
 
 - **`cpu_cycles`**: CPU cycles consumed.

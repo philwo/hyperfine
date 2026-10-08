@@ -11,6 +11,7 @@ use crate::benchmark::benchmark_result::Parameter;
 use crate::benchmark::executor::BenchmarkIteration;
 use crate::benchmark::measurement::{Measurement, Measurements};
 use crate::command::Command;
+use crate::metric::Metric;
 use crate::options::{CommandOutputPolicy, ExecutorKind, Options, OutputStyleOption};
 use crate::outlier_detection::{outlier_shift, OUTLIER_THRESHOLD};
 use crate::output::console_writeln;
@@ -400,7 +401,7 @@ impl<'a> Benchmark<'a> {
             .options
             .metrics
             .iter()
-            .any(|m| m.metric == crate::metric::Metric::TimeWallClock)
+            .any(|m| m.metric == Metric::TimeWallClock)
             && matches!(self.options.executor_kind, ExecutorKind::Shell(_))
             && measurements
                 .wall_clock_times()
@@ -412,6 +413,36 @@ impl<'a> Benchmark<'a> {
         // Check program exit codes
         if !all_succeeded {
             warnings.push(Warnings::NonZeroExitCode);
+        }
+
+        // Check whether Linux could measure peak memory reliably
+        if self
+            .options
+            .metrics
+            .iter()
+            .any(|selection| selection.metric == Metric::MemoryPeakResident)
+        {
+            let flagged = measurements
+                .measurements
+                .iter()
+                .filter(|m| m.memory_unreliable)
+                .count();
+            if flagged > 0 {
+                warnings.push(Warnings::UnreliablePeakMemory {
+                    flagged,
+                    runs: measurements.measurements.len(),
+                });
+            }
+            // The host's accounting affects every benchmark, so mention it once.
+            if self.number == 0 {
+                #[cfg(target_os = "linux")]
+                let coarse_batch = crate::util::linux::coarse_rss_batch();
+                #[cfg(not(target_os = "linux"))]
+                let coarse_batch: Option<(usize, usize)> = None;
+                if let Some((cpus, pages)) = coarse_batch {
+                    warnings.push(Warnings::ApproximateResidentMemory { cpus, pages });
+                }
+            }
         }
 
         // Run outlier detection

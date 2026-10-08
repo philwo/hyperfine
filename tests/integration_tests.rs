@@ -247,6 +247,32 @@ fn warns_about_outliers_that_shift_the_mean() {
         );
 }
 
+/// The warning about peak memory too small to measure on Linux counts the
+/// affected runs instead of blaming the mean of all runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn warns_about_runs_with_unreliable_peak_memory() {
+    // dd touches only the part of its 100 MiB buffer that it reads into, so
+    // the first run, which reads /dev/null, stays below hyperfine's own peak,
+    // and the others, which read /dev/zero, go far above it.
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input");
+    let input = input.display();
+
+    hyperfine()
+        .args(["--runs=3", "--metrics=time_wall_clock,memory_peak_resident"])
+        .arg(format!(
+            "--prepare=if [ -e '{input}' ]; then ln -sf /dev/zero '{input}'; \
+             else ln -s /dev/null '{input}'; fi"
+        ))
+        .arg(format!("dd if='{input}' of=/dev/null bs=100M count=1"))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "1 of 3 runs had a peak memory at or below hyperfine's own.",
+        ));
+}
+
 #[test]
 fn fails_with_wrong_number_of_command_name_arguments() {
     hyperfine()

@@ -5,7 +5,7 @@ use std::process::ExitStatus;
 use crate::benchmark::measurement::Measurement;
 use crate::benchmark::measurement::Measurements;
 use crate::command::Command;
-use crate::metric::MetricSelection;
+use crate::metric::{Metric, MetricSelection};
 use crate::options::{CmdFailureAction, CommandOutputPolicy, Options, OutputStyleOption, Shell};
 use crate::output::progress_bar::get_progress_bar;
 use crate::quantity::{second, Information, Time, Zero};
@@ -56,6 +56,9 @@ fn collection(
                 .map(|selection| selection.metric)
                 .filter(|metric| metric.is_counter())
                 .collect(),
+            check_memory: metrics
+                .iter()
+                .any(|selection| selection.metric == Metric::MemoryPeakResident),
         },
         _ => Collection::default(),
     }
@@ -431,6 +434,7 @@ impl Executor for ShellExecutor<'_> {
             time_user: measurements.time_user_mean(),
             time_system: measurements.time_system_mean(),
             memory_peak_resident: None,
+            memory_unreliable: false,
             hardware_counters: Default::default(),
             exit_status: ExitStatus::default(),
         });
@@ -491,6 +495,7 @@ impl Executor for MockExecutor {
             time_user: Time::zero(),
             time_system: Time::zero(),
             memory_peak_resident: Some(Information::zero()),
+            memory_unreliable: false,
             hardware_counters: Default::default(),
             exit_status,
         })
@@ -516,10 +521,10 @@ fn test_mock_executor_extract_time() {
     );
 }
 
-/// Only measured runs of the benchmarked command count, and only the selected counters.
+/// Only measured runs of the benchmarked command count, and only the selected
+/// counters; they check peak memory only if it is selected.
 #[test]
 fn only_measured_runs_of_the_benchmarked_command_collect_counters() {
-    use crate::metric::Metric;
     use BenchmarkIteration::{Benchmark, NonBenchmarkRun, Warmup};
 
     let metrics = MetricSelection::parse_list(
@@ -546,14 +551,27 @@ fn only_measured_runs_of_the_benchmarked_command_collect_counters() {
     // Measured runs count exactly the selected counter metrics.
     for i in [0, 7] {
         assert_eq!(
-            collection(Role::Benchmarked, Benchmark(i), &metrics).counters,
-            [Metric::Instructions, Metric::BranchMisses]
+            collection(Role::Benchmarked, Benchmark(i), &metrics),
+            Collection {
+                counters: vec![Metric::Instructions, Metric::BranchMisses],
+                check_memory: true,
+            }
         );
     }
     let without_counters =
         MetricSelection::parse_list("time_wall_clock,memory_peak_resident").unwrap();
     assert_eq!(
         collection(Role::Benchmarked, Benchmark(0), &without_counters),
+        Collection {
+            counters: vec![],
+            check_memory: true,
+        }
+    );
+
+    // Without memory, hyperfine's own peak memory isn't read either.
+    let time = MetricSelection::parse_list("time_wall_clock,time_cpu").unwrap();
+    assert_eq!(
+        collection(Role::Benchmarked, Benchmark(0), &time),
         Collection::default()
     );
 }

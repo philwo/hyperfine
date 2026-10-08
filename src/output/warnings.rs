@@ -16,6 +16,16 @@ pub enum Warnings {
     NonZeroExitCode,
     InitialRunOutlier(MetricSelection, f64, OutlierWarningOptions),
     Outliers(MetricSelection, OutlierShift, OutlierWarningOptions),
+    /// Some runs' peak memory was no larger than hyperfine's own.
+    UnreliablePeakMemory {
+        flagged: usize,
+        runs: usize,
+    },
+    /// The host's resident memory counters are coarse.
+    ApproximateResidentMemory {
+        cpus: usize,
+        pages: usize,
+    },
 }
 
 impl fmt::Display for Warnings {
@@ -60,6 +70,18 @@ impl fmt::Display for Warnings {
                     those caches before the actual benchmark. Alternatively, use the '--prepare' \
                     option to clear the caches before each timing run."
                 }
+            ),
+            Warnings::UnreliablePeakMemory { flagged, runs } => write!(
+                f,
+                "{flagged} of {runs} runs had a peak memory at or below hyperfine's own. Linux \
+                 can't measure peaks this small reliably: such a value may include memory from \
+                 before the command's exec, or come from approximate accounting."
+            ),
+            Warnings::ApproximateResidentMemory { cpus, pages } => write!(
+                f,
+                "On this host ({cpus} CPUs), Linux tracks resident memory in counters that \
+                 each CPU updates in batches of up to {pages} pages, so peak memory is \
+                 approximate and small peaks can read as 0."
             ),
             Warnings::Outliers(selection, shift, ref options) => {
                 write!(
@@ -155,5 +177,31 @@ mod tests {
             text
         );
         assert!(text.ends_with("It might help to use the '--warmup' or '--prepare' options."));
+    }
+
+    /// Memory warnings count the affected runs but make no claim about the
+    /// direction of the error.
+    #[test]
+    fn memory_warnings_explain_linux_accounting() {
+        assert_eq!(
+            Warnings::UnreliablePeakMemory {
+                flagged: 2,
+                runs: 10
+            }
+            .to_string(),
+            "2 of 10 runs had a peak memory at or below hyperfine's own. Linux can't measure \
+             peaks this small reliably: such a value may include memory from before the \
+             command's exec, or come from approximate accounting."
+        );
+        assert_eq!(
+            Warnings::ApproximateResidentMemory {
+                cpus: 384,
+                pages: 768
+            }
+            .to_string(),
+            "On this host (384 CPUs), Linux tracks resident memory in counters that each CPU \
+             updates in batches of up to 768 pages, so peak memory is approximate and small \
+             peaks can read as 0."
+        );
     }
 }

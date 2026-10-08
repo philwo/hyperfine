@@ -12,6 +12,7 @@
 - Count hardware events on every core type of hybrid CPUs, and report a counter as unavailable, with the reason, when it did not count during all of the command's CPU time, for example while `perf stat -a` or a profiler holds the counters. Such counters read as 0 or as partial counts before, and on Intel hybrid CPUs only P-core execution was counted.
 - On macOS, report hardware counters as unavailable when the command's child processes used more than 0.1% of its CPU time, because macOS counts only the command's own process. Before, a wrapper such as `sh -c 'python3 ...; true'` reported only the shell's instructions.
 - Restore the warning about statistical outliers, which 2.0 dropped, but only if the outliers shift the mean of the primary metric by at least 1% of the mean without them, and say by how much. A handful of outliers among thousands of runs no longer triggers it, see #528.
+- On Linux, warn about runs whose peak memory is at or below hyperfine's own, which Linux can't measure reliably, and once on hosts where the kernel's per-CPU accounting makes peaks approximate (Linux 6.2 or later with 128 or more CPUs). `true` silently read 3.6 MiB on a desktop and 0 B on a 384-CPU server before.
 
 # v2.0.0
 

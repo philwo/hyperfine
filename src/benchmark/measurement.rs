@@ -124,6 +124,11 @@ pub struct Measurement {
     )]
     pub memory_peak_resident: Option<Information>,
 
+    /// Whether the peak memory may be wrong because it is no larger than
+    /// hyperfine's own. Not exported.
+    #[serde(skip)]
+    pub memory_unreliable: bool,
+
     #[serde(flatten)]
     pub hardware_counters: HardwareCounters,
 

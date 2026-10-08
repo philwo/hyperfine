@@ -71,6 +71,9 @@ pub struct Collection {
     /// time on every context switch of the command, so nothing is opened when
     /// this is empty.
     pub counters: Vec<Metric>,
+    /// Whether to compare the command's peak memory with hyperfine's own, to
+    /// flag peaks that Linux can't measure reliably.
+    pub check_memory: bool,
 }
 
 /// Execute the given command and return a timing summary
@@ -121,6 +124,18 @@ pub fn execute_and_measure(mut command: Command, _collection: &Collection) -> Re
     #[cfg(not(target_os = "macos"))]
     let time_wall_clock = wallclock_timer.stop();
 
+    // Compare peak memory with hyperfine's own, outside the timed region.
+    #[cfg(target_os = "linux")]
+    let memory_unreliable = _collection.check_memory
+        && memory_peak_resident.is_some_and(|peak| {
+            peak_is_unreliable(
+                peak.get::<crate::quantity::byte>(),
+                crate::util::linux::own_peak_resident(),
+            )
+        });
+    #[cfg(not(target_os = "linux"))]
+    let memory_unreliable = false;
+
     #[cfg(target_os = "linux")]
     let hardware_counters = counters
         .map(linux_counters::CounterGroup::read)
@@ -134,7 +149,34 @@ pub fn execute_and_measure(mut command: Command, _collection: &Collection) -> Re
         time_user,
         time_system,
         memory_peak_resident,
+        memory_unreliable,
         hardware_counters,
         exit_status,
     })
+}
+
+/// Whether a command's peak resident memory in bytes may be wrong because it
+/// is at or below hyperfine's own peak. On Linux, exec carries the spawning
+/// process's peak into the child, and the kernel reads RSS counters
+/// approximately, so such small peaks may be too high or too low. A peak
+/// that can't be compared counts as reliable.
+#[cfg(target_os = "linux")]
+fn peak_is_unreliable(peak: f64, own_peak: Option<u64>) -> bool {
+    own_peak.is_some_and(|own_peak| peak <= own_peak as f64)
+}
+
+/// Tests for flagging unreliable measurements.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Peaks at or below hyperfine's own are flagged, unless it is unknown.
+    #[test]
+    fn flags_peaks_at_or_below_hyperfines_own() {
+        let own = Some(3 << 20);
+        assert!(peak_is_unreliable(1.0, own));
+        assert!(peak_is_unreliable(f64::from(3 << 20), own));
+        assert!(!peak_is_unreliable(f64::from(3 << 20) + 1.0, own));
+        assert!(!peak_is_unreliable(0.0, None));
+    }
 }
