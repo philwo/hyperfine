@@ -226,7 +226,10 @@ The following metrics are available:
 - **`cpu_cycles`**: CPU cycles consumed.
 
   - Linux: Includes threads and child processes, but excludes kernel and hypervisor execution.
-  - macOS: Includes the process's threads and kernel execution, but excludes child processes.
+  - macOS: Counts only the command's own process, including its threads and kernel execution.
+    Because child processes are not counted, the metric is reported as unavailable if the
+    child processes that the command waited for used more than 0.1% of its CPU time. Benchmark
+    the program directly instead of through a wrapper such as a shell script.
   - Windows: Currently not supported.
 
 - **`instructions`**: Completed CPU instructions.
