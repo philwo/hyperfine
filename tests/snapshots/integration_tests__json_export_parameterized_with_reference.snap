@@ -1,6 +1,5 @@
 ---
 source: tests/integration_tests.rs
-assertion_line: 1305
 info:
   program: hyperfine
   args:
@@ -22,10 +21,25 @@ exit_code: 0
   "schema_version": 2,
   "metadata": {
     "hyperfine_version": "[hyperfine_version]",
+    "arguments": [
+      "[hyperfine]",
+      "--debug-mode",
+      "--style=none",
+      "--export-json=-",
+      "--runs=2",
+      "-L",
+      "duration",
+      "1,2",
+      "--command-name=sleep for {duration} seconds",
+      "sleep {duration}"
+    ],
     "start_time": "[start_time]",
     "platform": {
       "os": "[os]",
-      "architecture": "[architecture]"
+      "architecture": "[architecture]",
+      "kernel": "[kernel]",
+      "cpu": "[cpu]",
+      "logical_cpus": [logical_cpus]
     }
   },
   "primary_metric": "time_wall_clock",

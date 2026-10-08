@@ -28,6 +28,22 @@ fn count_cpu_list(list: &str) -> Option<usize> {
     Some(count)
 }
 
+/// Return the CPU model from `/proc/cpuinfo`, which some architectures, such
+/// as arm64, leave out.
+pub fn cpu_model() -> Option<String> {
+    parse_cpu_model(&fs::read_to_string("/proc/cpuinfo").ok()?)
+}
+
+/// Parse the first `model name` line of `/proc/cpuinfo`.
+fn parse_cpu_model(cpuinfo: &str) -> Option<String> {
+    let (_, model) = cpuinfo
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.trim() == "model name")?;
+    let model = model.trim();
+    (!model.is_empty()).then(|| model.to_owned())
+}
+
 /// Return hyperfine's own peak resident memory in bytes, from `VmHWM` in
 /// `/proc/self/status`.
 pub fn own_peak_resident() -> Option<u64> {
@@ -90,6 +106,22 @@ mod tests {
         for malformed in ["", "\n", "a", "3-1", "0-", "-1", "0,,1", "0-1-2"] {
             assert_eq!(count_cpu_list(malformed), None, "{:?}", malformed);
         }
+    }
+
+    /// The CPU model is the first model name, without padding.
+    #[test]
+    fn parses_cpu_models() {
+        let cpuinfo = "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel\t\t: 68\n\
+                       model name\t: AMD Ryzen 9 9950X3D 16-Core Processor\n\n\
+                       processor\t: 1\nmodel name\t: Other\n";
+        assert_eq!(
+            parse_cpu_model(cpuinfo).as_deref(),
+            Some("AMD Ryzen 9 9950X3D 16-Core Processor")
+        );
+        // arm64 kernels list implementers and parts instead.
+        let arm = "processor\t: 0\nBogoMIPS\t: 50.00\nCPU implementer\t: 0x41\n";
+        assert_eq!(parse_cpu_model(arm), None);
+        assert_eq!(parse_cpu_model("model name\t:  \n"), None);
     }
 
     /// VmHWM is read in kibibytes and returned in bytes.

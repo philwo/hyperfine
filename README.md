@@ -368,6 +368,10 @@ The JSON export includes all collected metrics for each measured run (excluding 
 all time metrics, peak memory where supported, and the hardware counters selected with
 `--metrics` (see [Choosing metrics and units](#choosing-metrics-and-units)).
 
+Its `metadata` records the hyperfine version, its command-line arguments, the start time, and
+the platform: operating system, architecture, kernel release, CPU model, and the host's number
+of online logical CPUs, regardless of hyperfine's CPU affinity or cgroup limits.
+
 The JSON output is useful if you want to analyze the benchmark results in more detail. The
 [`scripts/`](https://github.com/sharkdp/hyperfine/tree/master/scripts) folder includes a lot
 of helpful Python programs to further analyze benchmark results and create helpful

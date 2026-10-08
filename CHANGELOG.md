@@ -1,5 +1,9 @@
 # Unreleased
 
+## Features
+
+- Record the command-line arguments, kernel release, CPU model, and number of online logical CPUs in the metadata of JSON exports.
+
 ## Changes
 
 - Show the 95% confidence interval of every change in the terminal and in Markdown, AsciiDoc, and org-mode exports, for example `-28.2% [-28.6% … -27.9%]`, computed with Welch's t-test and Fieller's method so that it accounts for the noise of the first command's mean, and color changes and show factors only if they are significant at the 5% level. Before, noise between identical commands, such as `+1.1%`, was colored like a regression. Changes from a mean that is zero or not significantly above zero are now shown as absolute differences, such as `+2.0 µs [-0.5 µs … +4.5 µs]`, instead of `N/A` or a meaningless percentage, and the markup column is called `Δ (95% CI)`. See [Reading comparisons](README.md#reading-comparisons).
