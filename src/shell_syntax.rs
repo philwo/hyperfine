@@ -1,30 +1,35 @@
 //! Conservative detection of shell syntax in commands run without a shell.
 
 use std::iter::Peekable;
+use std::ops::Range;
 use std::str::CharIndices;
+
+use crate::windows_command_line;
 
 /// Detects the variable assignment at the start of a command like
 /// `OMP_NUM_THREADS=8 my_command`.
 pub fn starts_with_assignment(command: &str) -> bool {
-    let Some(token) = tokenize(command).next() else {
-        return false;
-    };
-    let mut bytes = token.bytes();
-    if !bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-    {
-        return false;
+    starts_with_assignment_in(command, Flavor::platform())
+}
+
+/// Detect a leading assignment as [`starts_with_assignment`] does, with the
+/// words of the given shell flavor. The word counts as typed, so that a
+/// quoted name such as `"A"=1` is no assignment.
+fn starts_with_assignment_in(command: &str, flavor: Flavor) -> bool {
+    match flavor {
+        Flavor::Posix => tokenize(command).next().is_some_and(is_assignment),
+        Flavor::Cmd => windows_command_line::split(command)
+            .first()
+            .is_some_and(|word| is_assignment(&command[word.span.clone()])),
     }
-    for byte in bytes {
-        if byte == b'=' {
-            return true;
-        }
-        if !byte.is_ascii_alphanumeric() && byte != b'_' {
-            return false;
-        }
-    }
-    false
+}
+
+/// Whether a word is a variable assignment like `NAME=value`.
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
 }
 
 /// Shell syntax that a command run without a shell passes on literally. Each
@@ -32,7 +37,9 @@ pub fn starts_with_assignment(command: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Syntax {
     /// An operator such as `&&`, `|`, `;`, `&`, or a redirection, standalone
-    /// (`>`) or attached to a word (`>/dev/null`, `2>&1`).
+    /// (`>`) or attached to a word (`>/dev/null`, `2>&1`). On Windows also a
+    /// line feed, and a caret that escapes an operator, a parenthesis, a
+    /// caret, or a quote for cmd.exe.
     Operator(String),
     /// A parameter or command expansion, such as `$HOME`, `${A}`, `$(cmd)`, or
     /// a backtick; on Windows, where `-S` selects cmd.exe, `%NAME%` of a
@@ -59,12 +66,15 @@ impl Syntax {
     }
 }
 
-/// The syntax that `-S` would interpret on this platform.
+/// The syntax that `-S` would interpret on this platform, which also decides
+/// how a command splits into words without a shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flavor {
-    /// `sh`, which expands `$` and backticks, globs, and braces.
+    /// `sh`, which expands `$` and backticks, globs, and braces. Commands
+    /// split with shell-like quoting.
     Posix,
     /// cmd.exe, which expands `%NAME%` and leaves patterns to programs.
+    /// Commands split like Windows command lines.
     Cmd,
 }
 
@@ -90,16 +100,23 @@ pub fn find(command: &str, is_defined: impl Fn(&str) -> bool) -> Vec<Syntax> {
 
 /// Find shell syntax as [`find`] does, for the given shell flavor.
 fn find_in(command: &str, flavor: Flavor, is_defined: &dyn Fn(&str) -> bool) -> Vec<Syntax> {
-    let tokens: Vec<&str> = tokenize(command).collect();
-    let words: Vec<String> = tokens.iter().map(|token| unquote(token)).collect();
-    let interpreted = shell_interpreted(&words);
-    tokens
-        .iter()
-        .zip(words)
+    // Split the command into words and find the strongest syntax in each.
+    let (words, kinds): (Vec<String>, Vec<Option<Kind>>) = match flavor {
+        Flavor::Posix => tokenize(command)
+            .map(|token| (unquote(token), scan_posix(token)))
+            .unzip(),
+        Flavor::Cmd => scan_cmd(command, is_defined),
+    };
+
+    // Report it in the words that no explicitly invoked shell interprets.
+    let interpreted = shell_interpreted(&words, flavor);
+    words
+        .into_iter()
+        .zip(kinds)
         .enumerate()
         .filter(|(index, _)| !interpreted.contains(index))
-        .filter_map(|(_, (token, word))| {
-            Some(match scan(token, flavor, is_defined)? {
+        .filter_map(|(_, (word, kind))| {
+            Some(match kind? {
                 Kind::Operator => Syntax::Operator(word),
                 Kind::Expansion => Syntax::Expansion(word),
                 Kind::Pattern => Syntax::Pattern(word),
@@ -109,17 +126,27 @@ fn find_in(command: &str, flavor: Flavor, is_defined: &dyn Fn(&str) -> bool) -> 
 }
 
 /// Whether a command's program is a cmd.exe builtin such as `dir`, which only
-/// runs with `-S` on Windows.
+/// runs with `-S`. Always false on Unix, where `-S` selects sh.
 pub fn runs_cmd_builtin(command: &str) -> bool {
+    runs_cmd_builtin_in(command, Flavor::platform())
+}
+
+/// Detect a builtin as [`runs_cmd_builtin`] does, for the given shell flavor.
+/// The program counts as typed, because cmd.exe doesn't recognize a quoted
+/// builtin such as `"ver"`.
+fn runs_cmd_builtin_in(command: &str, flavor: Flavor) -> bool {
     const BUILTINS: &[&str] = &[
         "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir",
         "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir", "mklink",
         "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir",
         "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
     ];
-    tokenize(command)
-        .next()
-        .is_some_and(|token| BUILTINS.contains(&program_name(&unquote(token)).as_str()))
+    flavor == Flavor::Cmd
+        && windows_command_line::split(command)
+            .first()
+            .is_some_and(|word| {
+                BUILTINS.contains(&program_name(&command[word.span.clone()]).as_str())
+            })
 }
 
 /// The kinds of syntax, from strongest to weakest.
@@ -130,9 +157,9 @@ enum Kind {
     Pattern,
 }
 
-/// Return the strongest kind of shell syntax in a token that is neither quoted
+/// Return the strongest kind of sh syntax in a token that is neither quoted
 /// nor escaped, ignoring the quotes that keep it literal.
-fn scan(token: &str, flavor: Flavor, is_defined: &dyn Fn(&str) -> bool) -> Option<Kind> {
+fn scan_posix(token: &str) -> Option<Kind> {
     let chars: Vec<char> = token.chars().collect();
     let mut found: Option<Kind> = None;
     let mut found_kind = |kind: Kind| {
@@ -147,43 +174,85 @@ fn scan(token: &str, flavor: Flavor, is_defined: &dyn Fn(&str) -> bool) -> Optio
         match (quote, character) {
             (Some('\''), '\'') => quote = None,
             (Some('\''), _) => {}
-            // Like sh and shell_words, a backslash in double quotes escapes
-            // only these characters and stays otherwise, so the `%` after it
-            // in "C:\%NAME%\win.ini" is still expanded by cmd.exe.
-            (Some('"'), '\\') if !next.is_some_and(|next| "$`\"\\\n".contains(next)) => {}
             (_, '\\') => index += 1,
             (Some('"'), '"') => quote = None,
             (None, '\'' | '"') => quote = Some(character),
             (None, '>' | '<' | '|' | ';' | '&') => return Some(Kind::Operator),
-            (_, '$') if flavor == Flavor::Posix => {
+            (_, '$') => {
                 if next
                     .is_some_and(|next| next.is_ascii_alphanumeric() || "_{(@*#?$!".contains(next))
                 {
                     found_kind(Kind::Expansion);
                 }
             }
-            (_, '`') if flavor == Flavor::Posix => found_kind(Kind::Expansion),
-            (_, '%') if flavor == Flavor::Cmd => {
-                // After an undefined %NAME%, cmd.exe continues at its second
-                // `%`, which the next iteration checks.
-                if let Some(length) = cmd_expansion(&chars[index..], is_defined) {
-                    found_kind(Kind::Expansion);
-                    index += length - 1;
-                }
-            }
-            (None, '*' | '?') if flavor == Flavor::Posix => found_kind(Kind::Pattern),
-            (None, '~') if flavor == Flavor::Posix && index == 0 => found_kind(Kind::Pattern),
+            (_, '`') => found_kind(Kind::Expansion),
+            (None, '*' | '?') => found_kind(Kind::Pattern),
+            (None, '~') if index == 0 => found_kind(Kind::Pattern),
             (None, '[') => bracket = true,
-            (None, ']') if flavor == Flavor::Posix && bracket => found_kind(Kind::Pattern),
+            (None, ']') if bracket => found_kind(Kind::Pattern),
             (None, '{') => brace = true,
             (None, ',') if brace => brace_list = true,
             (None, '.') if brace && next == Some('.') => brace_list = true,
-            (None, '}') if flavor == Flavor::Posix && brace_list => found_kind(Kind::Pattern),
+            (None, '}') if brace_list => found_kind(Kind::Pattern),
             _ => {}
         }
         index += 1;
     }
     found
+}
+
+/// Split a command line into the words that a Windows program reads, and
+/// return each with the strongest kind of syntax that cmd.exe would interpret
+/// in it. cmd.exe reads the whole line before the program splits it, and its
+/// quotes differ from the C runtime's, so the line is scanned as a whole and
+/// each finding goes to the word that contains it. That cmd.exe's /C removes
+/// the first and the last quote of some lines isn't modeled.
+fn scan_cmd(command: &str, is_defined: &dyn Fn(&str) -> bool) -> (Vec<String>, Vec<Option<Kind>>) {
+    let words = windows_command_line::split(command);
+    let mut kinds: Vec<Option<Kind>> = vec![None; words.len()];
+    let mut found = |position: usize, kind: Kind| {
+        if let Some(index) = words.iter().position(|word| word.span.contains(&position)) {
+            kinds[index] = Some(kinds[index].map_or(kind, |found| found.min(kind)));
+        }
+    };
+
+    // Expansions come first, regardless of quotes and carets. After an
+    // undefined %NAME%, cmd.exe continues at its second `%`.
+    let mut index = 0;
+    while let Some(offset) = command[index..].find('%') {
+        let position = index + offset;
+        index = position + 1;
+        if let Some(length) = cmd_expansion(&command[position..], is_defined) {
+            found(position, Kind::Expansion);
+            index = position + length;
+        }
+    }
+
+    // Then operators outside quotes. A quote always toggles quoting, even
+    // after a backslash.
+    let mut quoted = false;
+    let mut chars = command.char_indices().peekable();
+    while let Some((position, character)) = chars.next() {
+        match character {
+            // /C ends the command at a line feed, even in quotes.
+            '\n' => found(position, Kind::Operator),
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '&' | '|' | '<' | '>' => found(position, Kind::Operator),
+            // Without a shell, a caret reaches the program. One before
+            // another character, as in `HEAD^`, is more likely meant for it.
+            '^' if chars
+                .next_if(|&(_, next)| "&|<>()^\"".contains(next))
+                .is_some() =>
+            {
+                found(position, Kind::Operator)
+            }
+            _ => {}
+        }
+    }
+
+    let values = words.into_iter().map(|word| word.value).collect();
+    (values, kinds)
 }
 
 /// Variables that cmd.exe computes when the environment doesn't define them.
@@ -200,18 +269,18 @@ const CMD_DYNAMIC_VARIABLES: &[&str] = &[
     "__APPDIR__",
 ];
 
-/// Return the length of the expansion that cmd.exe performs for `chars`,
-/// which start with `%`: `%NAME%`, or `%NAME:~a,b%` and `%NAME:x=y%` with a
-/// modifier. Unlike sh, cmd.exe keeps the text as typed if NAME is undefined,
-/// so `date +%H%M` runs the same with and without cmd.exe.
-fn cmd_expansion(chars: &[char], is_defined: &dyn Fn(&str) -> bool) -> Option<usize> {
-    let end = chars[1..].iter().position(|&c| c == '%')? + 1;
-    let name: String = chars[1..end].iter().take_while(|&&c| c != ':').collect();
+/// Return the length in bytes of the expansion that cmd.exe performs for
+/// `text`, which starts with `%`: `%NAME%`, or `%NAME:~a,b%` and `%NAME:x=y%`
+/// with a modifier. Unlike sh, cmd.exe keeps the text as typed if NAME is
+/// undefined, so `date +%H%M` runs the same with and without cmd.exe.
+fn cmd_expansion(text: &str, is_defined: &dyn Fn(&str) -> bool) -> Option<usize> {
+    let end = text[1..].find('%')? + 1;
+    let name = text[1..end].split(':').next().unwrap_or_default();
     let defined = !name.is_empty()
         && (CMD_DYNAMIC_VARIABLES
             .iter()
-            .any(|variable| variable.eq_ignore_ascii_case(&name))
-            || is_defined(&name));
+            .any(|variable| variable.eq_ignore_ascii_case(name))
+            || is_defined(name));
     defined.then_some(end + 1)
 }
 
@@ -235,13 +304,23 @@ fn program_name(program: &str) -> String {
 /// interprets: the command string of `sh -c`, or everything after cmd.exe's
 /// `/c` or PowerShell's `-Command`. The shell must be the executed program,
 /// possibly behind `env`, `nice`, or `taskset`.
-fn shell_interpreted(words: &[String]) -> std::ops::Range<usize> {
+///
+/// On Windows, a POSIX shell such as MSYS2's bash gets the rest of the line
+/// as typed and splits it by its own rules, so everything from the command
+/// string on counts, also redirections after it.
+fn shell_interpreted(words: &[String], flavor: Flavor) -> Range<usize> {
     let Some(program) = skip_wrappers(words) else {
         return 0..0;
     };
     let options = program + 1;
     match program_name(&words[program]).as_str() {
-        "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish" => posix_command_string(words, options),
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish" => {
+            match (posix_command_string(words, options), flavor) {
+                (Some(index), Flavor::Posix) => index..index + 1,
+                (Some(index), Flavor::Cmd) => index..words.len(),
+                (None, _) => 0..0,
+            }
+        }
         "cmd" => {
             // Switches such as /d and /s may precede /c or /k.
             for (index, word) in words.iter().enumerate().skip(options) {
@@ -274,7 +353,7 @@ fn skip_wrappers(words: &[String]) -> Option<usize> {
                     index += 2;
                 } else if word.starts_with('-') {
                     return None;
-                } else if starts_with_assignment(word) {
+                } else if is_assignment(word) {
                     index += 1;
                 } else {
                     break;
@@ -306,10 +385,10 @@ fn skip_wrappers(words: &[String]) -> Option<usize> {
     }
 }
 
-/// Return the index range of a POSIX shell's command string: the first
-/// argument after the options, if they include `-c`. Later words become `$0`
-/// and the positional parameters, which the shell doesn't parse.
-fn posix_command_string(words: &[String], mut index: usize) -> std::ops::Range<usize> {
+/// Return the index of a POSIX shell's command string: the first argument
+/// after the options, if they include `-c`. Later words become `$0` and the
+/// positional parameters, which the shell doesn't parse.
+fn posix_command_string(words: &[String], mut index: usize) -> Option<usize> {
     let mut command = false;
     while let Some(word) = words.get(index) {
         if word == "--" || word == "-" {
@@ -318,7 +397,7 @@ fn posix_command_string(words: &[String], mut index: usize) -> std::ops::Range<u
         } else if word == "--command" {
             command = true;
         } else if word.starts_with("--command=") {
-            return index..index + 1;
+            return Some(index);
         } else if word == "--rcfile" || word == "--init-file" {
             index += 1;
         } else if word.starts_with("--") {
@@ -333,11 +412,7 @@ fn posix_command_string(words: &[String], mut index: usize) -> std::ops::Range<u
         }
         index += 1;
     }
-    if command && index < words.len() {
-        index..index + 1
-    } else {
-        0..0
-    }
+    (command && index < words.len()).then_some(index)
 }
 
 /// Return the index range that PowerShell runs as a command: everything after
@@ -347,7 +422,7 @@ fn powershell_command(
     words: &[String],
     mut index: usize,
     positional_command: bool,
-) -> std::ops::Range<usize> {
+) -> Range<usize> {
     const WITH_VALUE: &[&str] = &[
         "configurationname",
         "custompipename",
@@ -455,29 +530,48 @@ impl<'a> Iterator for Tokens<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_in, runs_cmd_builtin, starts_with_assignment, tokenize, Flavor, Syntax};
+    use super::{
+        find_in, runs_cmd_builtin_in, starts_with_assignment_in, tokenize, Flavor, Syntax,
+    };
 
+    /// Leading assignments in sh syntax, as typed.
     #[test]
     fn detects_leading_assignments() {
-        assert!(starts_with_assignment("A=1 command"));
-        assert!(starts_with_assignment("A=$HOME command"));
-        assert!(starts_with_assignment("A= command"));
-        assert!(starts_with_assignment("_A2='hello world' B=2 command"));
-        assert!(starts_with_assignment("A=1"));
-        assert!(starts_with_assignment(" # comment\n A=1 command"));
+        let posix = |command| starts_with_assignment_in(command, Flavor::Posix);
+        assert!(posix("A=1 command"));
+        assert!(posix("A=$HOME command"));
+        assert!(posix("A= command"));
+        assert!(posix("_A2='hello world' B=2 command"));
+        assert!(posix("A=1"));
+        assert!(posix(" # comment\n A=1 command"));
 
-        assert!(!starts_with_assignment(""));
-        assert!(!starts_with_assignment("# A=1 command"));
-        assert!(!starts_with_assignment("command A=1"));
-        assert!(!starts_with_assignment("env A=1 command"));
-        assert!(!starts_with_assignment("'A=1' command"));
-        assert!(!starts_with_assignment("\"A\"=1 command"));
-        assert!(!starts_with_assignment(r"A\=1 command"));
-        assert!(!starts_with_assignment("./A=1 command"));
-        assert!(!starts_with_assignment("1A=1 command"));
-        assert!(!starts_with_assignment("A-B=1 command"));
-        assert!(!starts_with_assignment("=1 command"));
-        assert!(!starts_with_assignment("A"));
+        assert!(!posix(""));
+        assert!(!posix("# A=1 command"));
+        assert!(!posix("command A=1"));
+        assert!(!posix("env A=1 command"));
+        assert!(!posix("'A=1' command"));
+        assert!(!posix("\"A\"=1 command"));
+        assert!(!posix(r"A\=1 command"));
+        assert!(!posix("./A=1 command"));
+        assert!(!posix("1A=1 command"));
+        assert!(!posix("A-B=1 command"));
+        assert!(!posix("=1 command"));
+        assert!(!posix("A"));
+    }
+
+    /// Leading assignments in Windows words, as typed.
+    #[test]
+    fn detects_leading_assignments_in_windows_words() {
+        let cmd = |command| starts_with_assignment_in(command, Flavor::Cmd);
+        assert!(cmd("A=1 command"));
+        assert!(cmd(r"  INCLUDE=C:\inc command"));
+        assert!(cmd(r#"A="x y" command"#));
+
+        assert!(!cmd(""));
+        assert!(!cmd("command A=1"));
+        assert!(!cmd("\"A\"=1 command"));
+        assert!(!cmd("\"A=1\" command"));
+        assert!(!cmd(r"C:\A=1 command"));
     }
 
     #[test]
@@ -563,7 +657,6 @@ mod tests {
         for operator in ["&&", "||", "|", ";", ">", ">>", "<", "&"] {
             let command = format!("echo café\t{operator}\n日本語");
             assert_eq!(posix(&command), Some(Syntax::Operator(operator.into())));
-            assert_eq!(cmd(&command), Some(Syntax::Operator(operator.into())));
         }
         for (command, word) in [
             ("echo hi >/dev/null", ">/dev/null"),
@@ -600,6 +693,67 @@ mod tests {
         }
     }
 
+    /// cmd.exe's operators are `&`, `|`, `<`, and `>`, not `;`, and its /C
+    /// ends at a line feed.
+    #[test]
+    fn finds_cmd_operators() {
+        for operator in ["&&", "||", "|", ">", ">>", "<", "&"] {
+            let command = format!("echo café\t{operator} 日本語");
+            assert_eq!(cmd(&command), Some(Syntax::Operator(operator.into())));
+        }
+        for (command, word) in [
+            ("echo hi >NUL", ">NUL"),
+            ("make 2>&1", "2>&1"),
+            ("a|b", "a|b"),
+            ("echo hello>out", "hello>out"),
+            (r"type C:\in.txt>C:\out.txt", r"C:\in.txt>C:\out.txt"),
+            ("echo a\nnext", "a\nnext"),
+            ("echo \"a\nb\"", "a\nb"),
+            (r#"echo "&&" || next"#, "||"),
+        ] {
+            assert_eq!(
+                cmd(command),
+                Some(Syntax::Operator(word.into())),
+                "{command:?}"
+            );
+        }
+        for command in ["echo a;b", "echo a ; b", "echo a,b=c"] {
+            assert_eq!(cmd(command), None, "{command:?}");
+        }
+    }
+
+    /// A caret escapes the next character for cmd.exe but reaches the program
+    /// without a shell. Only carets before characters that cmd.exe would
+    /// interpret otherwise count, so `HEAD^` passes.
+    #[test]
+    fn finds_carets_that_escape_cmd_syntax() {
+        for (command, word) in [
+            ("echo x^&y", "x^&y"),
+            ("echo a ^| b", "^|"),
+            ("echo ^> ^<", "^>"),
+            ("echo ^(x^)", "^(x^)"),
+            ("echo ^^", "^^"),
+            ("git log HEAD^^", "HEAD^^"),
+            ("echo ^\"a b^\"", "^a b^"),
+            // An escaped caret leaves the operator after it unescaped.
+            ("echo ^^&", "^^&"),
+        ] {
+            assert_eq!(
+                cmd(command),
+                Some(Syntax::Operator(word.into())),
+                "{command:?}"
+            );
+        }
+        for command in [
+            "git rev-parse HEAD^",
+            "git log HEAD^1 HEAD^{tree}",
+            "echo a^b",
+            r#"echo "x ^& y""#,
+        ] {
+            assert_eq!(cmd(command), None, "{command:?}");
+        }
+    }
+
     /// Expansions follow the platform shell: `$` for sh, `%NAME%` for cmd.exe.
     #[test]
     fn finds_expansions() {
@@ -629,6 +783,10 @@ mod tests {
             (r#"dir "%ProgramFiles(x86)%\x""#, r"%ProgramFiles(x86)%\x"),
             ("echo a%B_1%c", "a%B_1%c"),
             (r#"type "C:\%NAME%\win.ini""#, r"C:\%NAME%\win.ini"),
+            (r"type C:\%NAME%\win.ini", r"C:\%NAME%\win.ini"),
+            // Neither single quotes nor carets keep cmd.exe from expanding.
+            ("echo '%PATH%'", "'%PATH%'"),
+            ("echo ^%PATH%", "^%PATH%"),
             ("echo %OS:~0,3%", "%OS:~0,3%"),
             ("echo %OS:Win=Lin%", "%OS:Win=Lin%"),
             // Dynamic variables that cmd.exe computes itself.
@@ -637,6 +795,7 @@ mod tests {
             // An undefined %h% stays, and cmd.exe continues at its second `%`.
             ("echo %h%OS%", "%h%OS%"),
             ("echo %%OS%%", "%%OS%%"),
+            ("echo 100% %PATH%", "%PATH%"),
         ] {
             assert_eq!(
                 cmd(command),
@@ -654,8 +813,8 @@ mod tests {
             "echo %1%",
             "echo %%",
             "echo %:~0,3%",
+            "echo %PATH",
             "echo $HOME `date`",
-            "echo '%PATH%'",
         ] {
             assert_eq!(cmd(command), None, "{command:?}");
         }
@@ -691,31 +850,55 @@ mod tests {
         // An operator outranks an expansion, which outranks a pattern.
         assert_eq!(posix("ls *$X>o"), Some(Syntax::Operator("*$X>o".into())));
         assert_eq!(posix("ls *$X"), Some(Syntax::Expansion("*$X".into())));
+        assert_eq!(cmd("echo %OS%>o"), Some(Syntax::Operator("%OS%>o".into())));
     }
 
     /// Quoted and escaped syntax is passed on literally, as intended.
     #[test]
     fn ignores_quoted_and_escaped_syntax() {
         for command in [
-            "echo 'a>b'",
-            r"echo a\>b",
             "echo '$HOME'",
             r"echo \$HOME",
             r#"echo "\$HOME""#,
             r#"echo "a>b" "a|b""#,
             r#"echo "&&""#,
-            "echo '&&'",
-            r"echo \&\&",
-            r#"echo '&'"&""#,
             r#"python -c "print(1 > 0)""#,
-            r#"echo "escaped \" && still quoted""#,
-            "echo # && ignored",
             "echo foo#bar",
             "echo NAME=value",
         ] {
             assert_eq!(posix(command), None, "{command:?}");
             assert_eq!(cmd(command), None, "{command:?}");
         }
+
+        // Single quotes, backslashes, and `#` mean nothing to cmd.exe.
+        for (command, word) in [
+            ("echo 'a>b'", "'a>b'"),
+            (r"echo a\>b", r"a\>b"),
+            ("echo '&&'", "'&&'"),
+            (r"echo \&\&", r"\&\&"),
+            (r#"echo '&'"&""#, "'&'&"),
+            ("echo # && ignored", "&&"),
+        ] {
+            assert_eq!(posix(command), None, "{command:?}");
+            assert_eq!(
+                cmd(command),
+                Some(Syntax::Operator(word.into())),
+                "{command:?}"
+            );
+        }
+    }
+
+    /// A backslash escapes a quote for the C runtime but not for cmd.exe, so
+    /// the operator after it belongs to a quoted word.
+    #[test]
+    fn follows_cmd_quotes_across_words() {
+        let command = r#"echo "escaped \" && still quoted""#;
+        assert_eq!(posix(command), None);
+        assert_eq!(
+            cmd(command),
+            Some(Syntax::Operator(r#"escaped " && still quoted"#.into()))
+        );
+        assert_eq!(cmd(r#"echo "a\" b" c"#), None);
     }
 
     /// An explicitly invoked shell interprets its command string, also behind
@@ -742,11 +925,18 @@ mod tests {
         for command in [
             "cmd /d /c echo %PATH%",
             "CMD.EXE /S /C dir > NUL",
+            r"C:\Windows\System32\cmd.exe /c dir > nul",
+            r#""C:\Windows\System32\cmd.exe" /d /c echo a & echo b"#,
             "cmd /k echo a & echo b",
             "pwsh -Command Get-ChildItem | Select-Object -First 1",
             "pwsh -NoProfile -c echo %PATH% > NUL",
             "powershell -ExecutionPolicy Bypass -command echo a; echo b",
             "powershell Get-Date | Out-Null",
+            // The shell's runtime splits the rest of the line, so all of it
+            // counts as the command string.
+            "bash -c 'echo a | cat'",
+            r#""C:\Program Files\Git\bin\bash.exe" --norc -c "a && b" > out"#,
+            r"env A=1 C:\msys64\usr\bin\sh.exe -c 'a & b'",
         ] {
             assert_eq!(cmd(command), None, "{command:?}");
         }
@@ -776,6 +966,8 @@ mod tests {
             ("pwsh script.ps1 %PATH%", "%PATH%"),
             ("pwsh -File x.ps1 -c %PATH%", "%PATH%"),
             ("cmd echo %PATH%", "%PATH%"),
+            ("bash run.sh %PATH%", "%PATH%"),
+            (r"C:\tools\shell.exe -c %PATH%", "%PATH%"),
         ] {
             assert_eq!(
                 cmd(command),
@@ -785,17 +977,31 @@ mod tests {
         }
     }
 
-    /// cmd.exe builtins are recognized by their program name.
+    /// cmd.exe builtins are recognized by their program name as typed, and
+    /// only for cmd.exe.
     #[test]
     fn recognizes_cmd_builtins() {
-        for command in ["dir", "DIR /b", "type file.txt", "echo hi", "'mkdir' x"] {
-            assert!(runs_cmd_builtin(command), "{:?}", command);
+        for command in ["dir", "DIR /b", "type file.txt", "echo hi", " mkdir x"] {
+            assert!(runs_cmd_builtin_in(command, Flavor::Cmd), "{:?}", command);
+            assert!(
+                !runs_cmd_builtin_in(command, Flavor::Posix),
+                "{:?}",
+                command
+            );
         }
-        for command in ["", "git status", "where.exe dir", "directory"] {
-            assert!(!runs_cmd_builtin(command), "{:?}", command);
+        for command in [
+            "",
+            "git status",
+            "where.exe dir",
+            "directory",
+            "\"mkdir\" x",
+            "'mkdir' x",
+        ] {
+            assert!(!runs_cmd_builtin_in(command, Flavor::Cmd), "{:?}", command);
         }
     }
 
+    /// Malformed commands split without errors or panics.
     #[test]
     fn handles_empty_and_malformed_commands_without_panicking() {
         for (command, expected) in [
@@ -813,7 +1019,26 @@ mod tests {
                 "{command:?}"
             );
             assert_eq!(posix(command), None, "{command:?}");
+        }
+
+        for command in [
+            "",
+            "\\",
+            r"echo \",
+            "echo \"unclosed &&",
+            "echo \"a\" \"b &&",
+            "echo %",
+            "^",
+            "x ^",
+        ] {
             assert_eq!(cmd(command), None, "{command:?}");
+        }
+        for (command, word) in [("\\\n", "\\\n"), ("echo 'unclosed &&", "&&")] {
+            assert_eq!(
+                cmd(command),
+                Some(Syntax::Operator(word.into())),
+                "{command:?}"
+            );
         }
     }
 }

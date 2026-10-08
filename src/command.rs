@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::str::FromStr;
 
 use crate::parameter::tokenize::tokenize;
 use crate::parameter::ParameterValue;
+use crate::windows_command_line::{self, Args};
 use crate::{
     error::{OptionsError, ParameterScanError},
     parameter::{
@@ -64,7 +67,13 @@ impl<'a> Command<'a> {
             None => {
                 let environment = self
                     .get_environment()
-                    .map(|(name, value)| format!("{name}={}", shell_words::quote(&value)))
+                    .map(|(name, value)| {
+                        if cfg!(windows) {
+                            format!("{name}={}", windows_command_line::quote(&value))
+                        } else {
+                            format!("{name}={}", shell_words::quote(&value))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(" ");
                 if environment.is_empty() {
@@ -96,20 +105,47 @@ impl<'a> Command<'a> {
         self.replace_parameters_in(self.expression)
     }
 
+    /// Return the process that runs the command without a shell. On Windows,
+    /// the program parses the rest of the command line itself, as when
+    /// started from cmd.exe, except for a batch file, which gets the
+    /// arguments quoted for cmd.exe. Elsewhere, the line is split into
+    /// arguments with shell-like quoting.
     pub fn get_command(&self) -> Result<std::process::Command> {
         let command_line = self.get_command_line();
-        let mut tokens = shell_words::split(&command_line)
-            .with_context(|| format!("Failed to parse command '{command_line}'"))?
-            .into_iter();
 
-        if let Some(program_name) = tokens.next() {
-            let mut command_builder = std::process::Command::new(program_name);
-            command_builder.args(tokens);
-            command_builder.envs(self.get_environment());
-            Ok(command_builder)
+        // Split off the program and its arguments.
+        let mut command_builder = if cfg!(windows) {
+            let Some((program, args)) = windows_command_line::invocation(&command_line) else {
+                bail!("Can not execute empty command")
+            };
+            let mut command_builder = std::process::Command::new(program);
+            match args {
+                Args::Raw(Some(rest)) => {
+                    #[cfg(windows)]
+                    command_builder.raw_arg(rest);
+                    #[cfg(not(windows))]
+                    unreachable!("raw arguments exist only on Windows: {}", rest);
+                }
+                Args::Raw(None) => {}
+                Args::Split(args) => {
+                    command_builder.args(args);
+                }
+            }
+            command_builder
         } else {
-            bail!("Can not execute empty command")
-        }
+            let mut tokens = shell_words::split(&command_line)
+                .with_context(|| format!("Failed to parse command '{command_line}'"))?
+                .into_iter();
+            let Some(program) = tokens.next() else {
+                bail!("Can not execute empty command")
+            };
+            let mut command_builder = std::process::Command::new(program);
+            command_builder.args(tokens);
+            command_builder
+        };
+
+        command_builder.envs(self.get_environment());
+        Ok(command_builder)
     }
 
     pub fn get_parameters(&self) -> &[(&'a str, ParameterValue)] {
@@ -193,8 +229,18 @@ impl<'a> Command<'a> {
 pub struct Commands<'a>(Vec<Command<'a>>);
 
 fn parse_environment(value: &str) -> Result<Environment> {
+    // Split the assignments the way that the platform splits command lines.
+    let assignments = if cfg!(windows) {
+        windows_command_line::split_arguments(value)
+            .into_iter()
+            .map(|word| word.value)
+            .collect()
+    } else {
+        shell_words::split(value).context("Failed to parse '--env' assignments")?
+    };
+
     let mut environment = Environment::new();
-    for assignment in shell_words::split(value).context("Failed to parse '--env' assignments")? {
+    for assignment in assignments {
         let (name, value) = assignment.split_once('=').with_context(|| {
             format!(
                 "Invalid value '{assignment}' for '--env': expected an assignment like NAME=value or NAME=\"quoted value\"."

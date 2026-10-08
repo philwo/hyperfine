@@ -89,7 +89,7 @@ impl FailureHints {
                 syntax.word()
             )
             });
-        let builtin = (cfg!(windows) && shell_syntax::runs_cmd_builtin(&command_line)).then(|| {
+        let builtin = shell_syntax::runs_cmd_builtin(&command_line).then(|| {
             "It runs a cmd.exe builtin, which isn't a program. Use '-S'/'--shell=default' \
              to run it in cmd.exe."
                 .to_owned()

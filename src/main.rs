@@ -31,6 +31,7 @@ pub mod quantity;
 pub mod shell_syntax;
 pub mod timer;
 pub mod util;
+pub mod windows_command_line;
 
 fn run() -> Result<()> {
     // Enabled ANSI colors on Windows 10
@@ -49,11 +50,16 @@ fn run() -> Result<()> {
         for command in commands.iter() {
             let command_line = command.get_command_line();
             if shell_syntax::starts_with_assignment(&command_line) {
+                // cmd.exe has no such assignments either.
+                let alternative = if cfg!(windows) {
+                    ""
+                } else {
+                    "\n\nAlternatively, use -S / --shell=default to run the command in a shell."
+                };
                 bail!(
                     "Cannot run '{command_line}' directly because it starts with a variable assignment.\n\
                      Use the --env option to set environment variables, for example:\n\n  \
-                       hyperfine --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' 'my_command'\n\n\
-                     Alternatively, use -S / --shell=default to run the command in a shell."
+                       hyperfine --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' 'my_command'{alternative}"
                 );
             }
             if let Some(syntax) =

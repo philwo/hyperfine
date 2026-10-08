@@ -140,7 +140,8 @@ fn build_command() -> Command {
                 .value_name("ASSIGNMENTS")
                 .help("Set environment variables for benchmark commands and their respective setup, \
                        prepare, conclude, and cleanup commands. Assignments are space-separated and \
-                       support shell-style quoting, but no shell expansion:\n\n  \
+                       support quoting like command lines (shell-style on Unix, like program \
+                       arguments on Windows), but no shell expansion:\n\n  \
                        hyperfine \\\n    \
                          --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' \\\n    \
                          'my_command'\n\n\
@@ -148,7 +149,7 @@ fn build_command() -> Command {
                        hyperfine \\\n    \
                          --env 'OMP_NUM_THREADS=8' './benchmark-cpp' \\\n    \
                          --env 'RAYON_NUM_THREADS=8' './benchmark-rust'\n\n\
-                       Use an empty --env='' for no overrides. Values can contain parameter placeholders. \
+                       Use an empty --env= for no overrides. Values can contain parameter placeholders. \
                        For example, the following benchmarks 'my_command' with OMP_NUM_THREADS ranging \
                        from 1 to 8:\n\n  \
                        hyperfine -P threads 1 8 \\\n    \
@@ -287,11 +288,14 @@ fn build_command() -> Command {
                 .value_hint(ValueHint::CommandString)
                 .help("Set the shell to use for executing benchmarked commands, including warmup runs \
                        (default: none). This can be the name or the path to the shell executable, or a full command line \
-                       like \"bash --norc\". It can also be set to \"default\" to explicitly select \
+                       like \"bash --norc\", split like --env assignments. It can also be set to \"default\" to explicitly select \
                        the platform shell (sh on Unix, cmd.exe on Windows). It can also be set to \
                        \"none\" to disable the shell. In this case, benchmarked commands will be executed \
                        directly. They can still have arguments, but more complex things like \
-                       \"sleep 0.1; sleep 0.2\" are not possible without a shell. Setup, prepare, conclude, \
+                       \"sleep 0.1; sleep 0.2\" are not possible without a shell. On Unix, arguments \
+                       are split with shell-like quoting. On Windows, the program receives the rest \
+                       of the command line unchanged and splits it itself, as when started from \
+                       cmd.exe. Setup, prepare, conclude, \
                        and cleanup commands always use a shell: the selected shell, or the platform \
                        shell when this option is omitted or set to \"none\".")
         )

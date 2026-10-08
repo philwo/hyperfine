@@ -225,7 +225,7 @@ fn can_run_commands_without_a_shell() {
         .arg("--runs=1")
         .arg("--show-output")
         .arg("--shell=none")
-        .arg("echo 'hello world' argument2")
+        .arg("echo \"hello world\" argument2")
         .assert()
         .success()
         .stdout(predicate::str::contains("hello world argument2"));
@@ -576,6 +576,123 @@ fn suggests_a_shell_for_cmd_builtins() {
         .stderr(predicate::str::contains("It runs a cmd.exe builtin"));
 }
 
+/// On Windows, the program gets the rest of the line, so a path with
+/// backslashes works without quotes (#796), also in `--env`.
+#[cfg(windows)]
+#[test]
+fn passes_windows_paths_unchanged() {
+    hyperfine()
+        .args([
+            "--runs=1",
+            r"findstr /L part ..\tests\example_input_file.txt",
+        ])
+        .assert()
+        .success();
+
+    hyperfine()
+        .args(["--runs=1", "-S", r"--env=P=..\tests\example_input_file.txt"])
+        .arg("findstr /L part %P%")
+        .assert()
+        .success();
+}
+
+/// Arguments arrive as the C runtime splits the command line. This can't tell
+/// passing the line as typed from splitting and quoting it correctly, which
+/// `passes_the_rest_of_the_command_line_as_typed` checks.
+#[cfg(windows)]
+#[test]
+fn passes_arguments_as_the_c_runtime_reads_them() {
+    let probes = [
+        ("'single'", "'single'"),
+        (r"C:\back\slash", r"C:\back\slash"),
+        ("#hash", "#hash"),
+        (r#""a \"b\" c""#, r#"a "b" c"#),
+        ("%PATH%", "%PATH%"),
+        ("a&b", "a&b"),
+        ("x^&y", "x^&y"),
+        (r#""""#, ""),
+        (r#""C:\q\\""#, r"C:\q\"),
+    ];
+
+    // Run hyperfine itself, which records its arguments in its JSON export.
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("export.json");
+    let mut command_line = format!(
+        r#""{}" --debug-mode --runs 1 --style none --export-json -"#,
+        assert_cmd::cargo::cargo_bin!("hyperfine").display()
+    );
+    for (typed, _) in probes {
+        command_line += &format!(" --command-name {typed}");
+    }
+    command_line += &r#" "sleep 0""#.repeat(probes.len());
+    hyperfine()
+        .args(["-N", "--runs=1", "--style=none"])
+        .arg(format!("--output={}", output.display()))
+        .arg(&command_line)
+        .assert()
+        .success();
+
+    let export: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    let arguments: Vec<&str> = export["metadata"]["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|argument| argument.as_str().unwrap())
+        .collect();
+    let mut expected = vec![
+        "--debug-mode",
+        "--runs",
+        "1",
+        "--style",
+        "none",
+        "--export-json",
+        "-",
+    ];
+    for (_, value) in probes {
+        expected.extend(["--command-name", value]);
+    }
+    expected.extend(vec!["sleep 0"; probes.len()]);
+    assert_eq!(arguments[1..], expected);
+}
+
+/// The program gets the rest of the line byte for byte. cmd.exe's
+/// %CMDCMDLINE% shows the command line it got, which splitting and quoting
+/// the arguments would change: the double spaces and the escaped quotes.
+#[cfg(windows)]
+#[test]
+fn passes_the_rest_of_the_command_line_as_typed() {
+    let rest = r#"/d /e:on /c echo %CMDCMDLINE%  'a   b'  C:\x\ "q \"r\" s""#;
+    let echoed = r#"  'a   b'  C:\x\ "q \"r\" s""#;
+
+    // A variable in the environment would replace the dynamic one.
+    hyperfine()
+        .env_remove("CMDCMDLINE")
+        .args(["-N", "--runs=1", "--style=none", "--output=inherit"])
+        .arg(format!("cmd {rest}"))
+        .assert()
+        .success()
+        .stdout(format!("\"cmd\" {rest}{echoed}\r\n"));
+}
+
+/// Batch files get their arguments quoted for cmd.exe, so that `%~1` is the
+/// argument as the C runtime reads it, not as typed: as typed, cmd.exe would
+/// remove the caret.
+#[cfg(windows)]
+#[test]
+fn quotes_arguments_of_batch_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("probe.cmd");
+    std::fs::write(&script, "@echo \"%~1\" \"%~2\"\r\n").unwrap();
+
+    hyperfine()
+        .args(["-N", "--runs=1", "--style=none", "--output=inherit"])
+        .arg(format!(r#""{}" "a&b" c^&d"#, script.display()))
+        .assert()
+        .success()
+        .stdout("\"a&b\" \"c^&d\"\r\n");
+}
+
 #[test]
 fn fails_for_unknown_command() {
     hyperfine()
@@ -781,7 +898,7 @@ fn runs_commands_using_user_defined_shell() {
         .arg("--runs=1")
         .arg("--show-output")
         .arg("--shell")
-        .arg("echo 'custom_shell' '--shell-arg'")
+        .arg("echo \"custom_shell\" \"--shell-arg\"")
         .arg("--setup=echo setup")
         .arg("--prepare=echo prepare")
         .arg("--conclude=echo conclude")

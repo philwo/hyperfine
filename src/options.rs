@@ -11,6 +11,7 @@ use crate::command::Commands;
 use crate::error::OptionsError;
 use crate::metric::{Metric, MetricSelection};
 use crate::quantity::{second, Time};
+use crate::windows_command_line;
 
 use anyhow::Result;
 
@@ -34,6 +35,13 @@ impl fmt::Display for Shell {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Shell::Default(cmd) => write!(f, "{cmd}"),
+            Shell::Custom(cmdline) if cfg!(windows) => {
+                let words: Vec<String> = cmdline
+                    .iter()
+                    .map(|word| windows_command_line::quote(word))
+                    .collect();
+                write!(f, "{}", words.join(" "))
+            }
             Shell::Custom(cmdline) => write!(f, "{}", shell_words::join(cmdline)),
         }
     }
@@ -45,9 +53,17 @@ impl Shell {
         Shell::Default(DEFAULT_SHELL)
     }
 
-    /// Parse given string as shell command line
+    /// Parse a shell command line, split the way that the platform splits
+    /// command lines.
     pub fn parse_from_str<'a>(s: &str) -> Result<Self, OptionsError<'a>> {
-        let v = shell_words::split(s).map_err(OptionsError::ShellParseError)?;
+        let v = if cfg!(windows) {
+            windows_command_line::split(s)
+                .into_iter()
+                .map(|word| word.value)
+                .collect()
+        } else {
+            shell_words::split(s).map_err(OptionsError::ShellParseError)?
+        };
         if v.is_empty() || v[0].is_empty() {
             return Err(OptionsError::EmptyShell);
         }
@@ -511,6 +527,7 @@ fn test_platform_default_shell() {
     assert_eq!(cmd.get_program(), DEFAULT_SHELL);
 }
 
+#[cfg(unix)]
 #[test]
 fn test_can_parse_shell_command_line_from_str() {
     let shell = Shell::parse_from_str("shell -x 'aaa bbb'").unwrap();
@@ -542,4 +559,44 @@ fn test_can_parse_shell_command_line_from_str() {
         Shell::parse_from_str("''").unwrap_err(),
         OptionsError::EmptyShell
     ));
+}
+
+/// On Windows, a shell command line splits like the command line of a
+/// Windows program, so backslashes in paths stay.
+#[cfg(windows)]
+#[test]
+fn parses_shell_command_lines_the_windows_way() {
+    for (line, program, args, display) in [
+        (
+            r"C:\msys64\usr\bin\bash.exe --norc",
+            r"C:\msys64\usr\bin\bash.exe",
+            vec!["--norc"],
+            r"C:\msys64\usr\bin\bash.exe --norc",
+        ),
+        (
+            r#""C:\Program Files\Git\bin\bash.exe" -x 'a b' "c d""#,
+            r"C:\Program Files\Git\bin\bash.exe",
+            vec!["-x", "'a", "b'", "c d"],
+            r#""C:\Program Files\Git\bin\bash.exe" -x 'a b' "c d""#,
+        ),
+    ] {
+        let shell = Shell::parse_from_str(line).unwrap();
+        assert_eq!(format!("{shell}"), display);
+
+        let cmd = shell.command();
+        assert_eq!(cmd.get_program().to_string_lossy(), program);
+        assert_eq!(
+            cmd.get_args()
+                .map(|a| a.to_string_lossy())
+                .collect::<Vec<_>>(),
+            args
+        );
+    }
+
+    for line in ["", " ", r#""""#] {
+        assert!(matches!(
+            Shell::parse_from_str(line).unwrap_err(),
+            OptionsError::EmptyShell
+        ));
+    }
 }

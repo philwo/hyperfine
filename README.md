@@ -176,21 +176,34 @@ hyperfine -S 'my-command > output-${HYPERFINE_ITERATION}.log'
 ### Intermediate shell
 
 By default, benchmarked commands, including warmup runs, are executed directly, without an intermediate shell (`--shell=none`).
-Arguments are split using shell-like quoting, so quoted arguments containing spaces are supported.
+On Unix, arguments are split using shell-like quoting, so quoted arguments containing spaces are supported.
+On Windows, the program receives the rest of the command line unchanged and splits it into arguments
+itself, as when started from `cmd.exe`, so paths like `C:\Windows\win.ini` need no quotes and
+double quotes work as usual.
 Shell syntax such as pipes, redirections, environment-variable expansion, `*`, and `~` is not interpreted.
 This avoids shell startup overhead and the noise from correcting for it, especially for fast commands
 (< 5 ms).
 
+Windows runs batch files (`.bat`, `.cmd`) in `cmd.exe`, so hyperfine splits their arguments like a
+program would and quotes each one that contains spaces or most punctuation, as `cmd.exe` requires.
+A script must keep such an argument quoted where it uses it in a command, for example as `"%~1"`,
+which removes the quotes and adds them back: a bare `%~1` lets `cmd.exe` interpret characters such
+as `&`.
+
 Commands with shell syntax that would silently behave differently without a shell require an
 explicit choice: use `-S` / `--shell=default` to interpret shell syntax, or `-N` / `--shell=none`
-to pass it on as literal arguments. This applies to unquoted operators such as `&&`, `|`, `;`,
-`&`, or `>`, also when attached to a word (`>/dev/null`, `2>&1`), and to expansions such as
-`$HOME`, `${VAR}`, `$(cmd)`, or backticks, unquoted or in double quotes (on Windows, where `-S`
-selects `cmd.exe`: `%NAME%` if `NAME` is set in hyperfine's environment or by `--env`, because
-`cmd.exe` keeps other ones as typed). Globs (`*`, `?`, `[...]`), a leading `~`, and braces
-(`{a,b}`) are passed on literally without an error, but if the command then fails, hyperfine
-suggests `-S` instead of `--ignore-failure`. On Windows, it does the same when a `cmd.exe` builtin
-such as `dir` can't be started.
+to pass it on as literal arguments. On Unix, this applies to unquoted operators such as `&&`,
+`|`, `;`, `&`, or `>`, also when attached to a word (`>/dev/null`, `2>&1`), and to expansions
+such as `$HOME`, `${VAR}`, `$(cmd)`, or backticks, unquoted or in double quotes. Globs (`*`, `?`,
+`[...]`), a leading `~`, and braces (`{a,b}`) are passed on literally without an error, but if the
+command then fails, hyperfine suggests `-S` instead of `--ignore-failure`.
+
+On Windows, where `-S` selects `cmd.exe`, this applies to what `cmd.exe` interprets: `&`, `|`,
+`<`, and `>` outside double quotes (but not `;`, and single quotes and backslashes don't quote), a
+caret that escapes one of them, a parenthesis, a caret, or a quote (`^&`), line breaks, and
+`%NAME%`, even in quotes, if `NAME` is set in hyperfine's environment or by `--env`, because
+`cmd.exe` keeps other ones as typed. When a `cmd.exe` builtin such as `dir` can't be started,
+hyperfine suggests `-S`.
 
 A shell that the command runs explicitly interprets its own command string, so that part isn't
 checked: the argument after `-c` for `sh`, `bash`, `dash`, `zsh`, `ksh`, and `fish`, and
@@ -200,7 +213,9 @@ be the program that runs, possibly behind `env`, `nice`, or `taskset`, so this w
 hyperfine 'taskset -c 0 sh -c "make >/dev/null"'
 ```
 Words after the command string, such as positional parameters or redirections, are still
-checked, because no shell interprets them. For anything else, `-N` passes the command on as is.
+checked, because no shell interprets them. On Windows, a shell such as MSYS2's `bash` splits the
+rest of the line itself, so nothing after its `-c` is checked, redirections included. For anything
+else, `-N` passes the command on as is.
 
 To enable shell syntax, use `-S` (an alias for `--shell=default`). This selects `sh`
 on Unix (resolved through `PATH`) or `cmd.exe` on Windows:
@@ -241,8 +256,8 @@ hyperfine -S 'my_function() { sleep 1; }; my_function'
 ### Environment variables
 
 Use `--env` to set environment variables for benchmark commands and their respective setup, prepare, conclude,
-and cleanup commands. Assignments are space-separated and support shell-style quoting,
-but no shell expansion:
+and cleanup commands. Assignments are space-separated and support quoting like command lines
+(shell-style on Unix, like program arguments on Windows), but no shell expansion:
 
 ```sh
 hyperfine --env 'OMP_NUM_THREADS=8 CFLAGS="-O3 -march=native"' 'my_command'
@@ -256,7 +271,7 @@ hyperfine \
   --env 'RAYON_NUM_THREADS=8' './benchmark-rust'
 ```
 
-Use an empty `--env=''` for no overrides. Values can contain parameter placeholders.
+Use an empty `--env=` for no overrides. Values can contain parameter placeholders.
 For example, the following benchmarks `my_command` with `OMP_NUM_THREADS` ranging from 1 to 8:
 
 ```sh

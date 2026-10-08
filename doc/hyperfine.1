@@ -215,7 +215,8 @@ possible parameter combinations.
 \fB\-\-env\fR \fIASSIGNMENTS\fP
 .IP
 Set environment variables for benchmark commands and their respective setup, prepare, conclude,
-and cleanup commands. Assignments are space-separated and support shell-style quoting,
+and cleanup commands. Assignments are space-separated and support quoting like
+command lines (shell-style on Unix, like program arguments on Windows),
 but no shell expansion, e.g. \fB\-\-env\fR 'OMP_NUM_THREADS=8 CFLAGS="\-O3 \-march=native"'.
 Specify once for all commands or once per benchmark command, like \fB\-\-prepare\fR.
 Use an empty string for no overrides. Values can contain parameter placeholders.
@@ -228,14 +229,19 @@ benchmarks 'my_command' with OMP_NUM_THREADS ranging from 1 to 8.
 Set the shell to use for executing benchmarked commands, including warmup runs
 (default: none). This can be the name or the path to the shell executable,
 or a full command line
-like "bash \fB\-\-norc\fR". It can also be set to "default" to explicitly
+like "bash \fB\-\-norc\fR", whose words are split with shell-like quoting on Unix
+and like program arguments on Windows. It can also be set to "default" to explicitly
 select the platform shell (sh on Unix, cmd.exe on Windows). Finally, this can also be
 set to "none" to disable the shell. In this case, benchmarked commands will be
 executed directly. They can still have arguments, but more complex
 things like "sleep 0.1; sleep 0.2" are not possible without a shell.
-When this option is omitted, commands with unquoted shell operators (also
-attached ones such as ">/dev/null") or expansions ("$HOME"; on Windows "%NAME%" of a defined variable)
-are rejected, unless an explicitly invoked shell ("sh \-c", "cmd /c",
+On Unix, arguments are split with shell-like quoting. On Windows, the program
+receives the rest of the command line unchanged and splits it itself, as when
+started from cmd.exe.
+When this option is omitted, commands with shell syntax are rejected: unquoted
+shell operators (also attached ones such as ">/dev/null") and expansions
+("$HOME"), or on Windows what cmd.exe interprets ("&", "^&", "%NAME%" of a
+defined variable), unless an explicitly invoked shell ("sh \-c", "cmd /c",
 "pwsh \-Command") interprets them; use \fB\-S\fR to interpret them or
 \fB\-N\fR to pass them on literally.
 Setup, prepare, conclude, and cleanup commands always use a shell: the selected
@@ -247,7 +253,8 @@ An alias for '\-\-shell=default' (sh on Unix, cmd.exe on Windows).
 .HP
 \fB\-N\fR
 .IP
-An alias for '\-\-shell=none'.
+An alias for '\-\-shell=none'. Commands run without a shell, even if they contain
+shell syntax, which the program then receives literally.
 .HP
 \fB\-i\fR, \fB\-\-ignore\-failure\fR[=\fIMODE\fP]
 .IP
