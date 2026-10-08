@@ -324,7 +324,9 @@ metric is reported as unavailable with the reason instead of as an incomplete co
 
 Time measurements support units `ns`, `us`, `ms`, `s`, `min`, and `h`. Memory measurements
 support `B`, `kB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, and `TiB`. Hardware counters
-support `count` (1), `k` (thousand), `M` (million), and `B` (billion).
+support `count` (1), `k` (thousand), `M` (million), and `G` (billion; `B` is accepted as well).
+Hardware counters are shown with four significant digits of their mean, such as
+`1.523 M ± 0.002 M`, and with as many decimals as an explicitly selected unit needs.
 
 You can also use a preset to select a group of metrics:
 

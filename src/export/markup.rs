@@ -35,16 +35,18 @@ pub trait MarkupExporter {
 
         for (index, (result, stats)) in results.iter().zip(summaries).enumerate() {
             let command = result.display_name.replace('|', "\\|");
-            let mean = unit.format_value(stats.mean);
+            // The column has one unit, so rows differ only in decimals.
+            let format = primary.row_format(unit, stats.mean);
+            let mean = format.value(stats.mean);
             let stddev = stats
                 .stddev
-                .map(|value| format!(" ± {}", unit.format_value(value)))
+                .map(|value| format!(" ± {}", format.value(value)))
                 .unwrap_or_default();
             let (change, factor) = if index == 0 {
                 (String::new(), String::new())
             } else {
                 let change = stats.change_from(&summaries[0]);
-                (change.format(unit), change.format_factor(primary.metric))
+                (change.format(format), change.format_factor(primary.metric))
             };
             table.push_str(&self.table_row(&[
                 &self.command(&command),

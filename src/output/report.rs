@@ -59,30 +59,26 @@ pub fn print(
             continue;
         };
         let baseline = reference.and_then(|r| selection.metric.summarize(&r.measurements));
-        // Keep auto units consistent with the first command for easier comparison.
-        let scale_mean = baseline
-            .as_ref()
-            .filter(|stats| stats.mean != 0.0)
-            .unwrap_or(&summary)
-            .mean;
-        let unit = selection.display_unit(scale_mean);
+        let format =
+            selection.report_format(baseline.as_ref().map(|stats| stats.mean), summary.mean);
+        let unit = format.unit;
         let label = if compact && unit.symbol != "count" {
             format!("{} [{}]", selection.metric.label(), unit.symbol)
         } else {
             selection.metric.label().to_owned()
         };
-        let mut row = vec![label, unit.format_value(summary.mean)];
+        let mut row = vec![label, format.value(summary.mean)];
         if let Some(stddev) = summary.stddev {
-            row.push(unit.format_value(stddev));
-            row.push(unit.format_value(summary.min));
-            row.push(unit.format_value(summary.max));
+            row.push(format.value(stddev));
+            row.push(format.value(summary.min));
+            row.push(format.value(summary.max));
         }
         let mut decrease = None;
         if comparison {
             let change = baseline
                 .as_ref()
                 .map(|baseline| summary.change_from(baseline));
-            row.push(change.map_or_else(|| "N/A".to_owned(), |change| change.format(unit)));
+            row.push(change.map_or_else(|| "N/A".to_owned(), |change| change.format(format)));
             row.push(
                 change.map_or_else(String::new, |change| change.format_factor(selection.metric)),
             );

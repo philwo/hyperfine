@@ -272,7 +272,8 @@ and \fBTiB\fR.
 .IP
 Counter metrics \fBcpu_cycles\fR, \fBinstructions\fR, \fBcache_references\fR,
 \fBcache_misses\fR, and \fBbranch_misses\fR accept \fBcount\fR (unscaled),
-\fBk\fR (thousand), \fBM\fR (million), and \fBB\fR (billion).
+\fBk\fR (thousand), \fBM\fR (million), and \fBG\fR (billion; \fBB\fR is
+accepted as well). They are shown with four significant digits of their mean.
 Hardware counters are only opened when a counter metric is selected: counting
 makes every context switch of the benchmarked command more expensive, much more
 so in a virtual machine, so measure the wall\-clock time of commands that switch
@@ -286,7 +287,7 @@ unit.
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-\-metrics\fR memory_peak_resident:MiB,time_wall_clock:ms,instructions:B './baseline' './candidate'
+\fBhyperfine\fR \fB\-\-metrics\fR memory_peak_resident:MiB,time_wall_clock:ms,instructions:G './baseline' './candidate'
 .RE
 .RE
 .HP

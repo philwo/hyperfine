@@ -85,7 +85,7 @@ fn build_command() -> Command {
                            Units: B, kB, MB, GB, TB, KiB, MiB, GiB, TiB\n  \
                          Counters: cpu_cycles, instructions, cache_references,\n    \
                            cache_misses, branch_misses\n    \
-                           Units: count, k (thousand), M (million), B (billion)\n\n\
+                           Units: count, k (thousand), M (million), G (billion)\n\n\
                        Examples:\n  \
                        --metrics time_cpu,instructions\n  \
                        --metrics memory_peak_resident:MiB,time_wall_clock:ms\n  \

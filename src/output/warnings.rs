@@ -34,14 +34,14 @@ impl fmt::Display for Warnings {
                 f,
                 "The first benchmarking run for this command had an unusually high value for the primary '{}' metric ({}) compared with the rest.",
                 selection.metric.name(),
-                selection.display_unit(value).format(value),
+                selection.format(value),
             ),
             Warnings::InitialRunOutlier(selection, value, ref options) => write!(
                 f,
                 "The first benchmarking run for this command was significantly slower than the \
                  rest ({time}). This could be caused by (filesystem) caches that were not filled until \
                  after the first run. {hints}",
-                time=selection.display_unit(value).format(value),
+                time=selection.format(value),
                 hints=match (options.warmup_in_use, options.prepare_in_use) {
                     (true, true) => "You are already using both the '--warmup' option as well \
                     as the '--prepare' option. Consider re-running the benchmark on a quiet system. \
@@ -77,12 +77,13 @@ impl fmt::Display for Warnings {
                     write!(f, " of the primary '{}' metric", selection.metric.name())?;
                 }
                 if shift.inlier_mean == 0.0 {
-                    let unit = selection.display_unit(shift.mean);
+                    let format =
+                        selection.row_format(selection.display_unit(shift.mean), shift.mean);
                     write!(
                         f,
                         " from {} to {}.",
-                        unit.format(shift.inlier_mean),
-                        unit.format(shift.mean)
+                        format.with_unit(shift.inlier_mean),
+                        format.with_unit(shift.mean)
                     )?;
                 } else {
                     let percent = 100.0 * (shift.mean / shift.inlier_mean - 1.0).abs();
@@ -148,7 +149,7 @@ mod tests {
         assert!(
             text.starts_with(
                 "1 of 5 runs were statistical outliers; they raise the mean of the primary \
-                 'instructions' metric from 0.0 to 0.2."
+                 'instructions' metric from 0.0000 to 0.2000."
             ),
             "{}",
             text

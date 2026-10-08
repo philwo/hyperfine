@@ -218,8 +218,13 @@ impl MetricSelection {
             let unit = match unit_name {
                 None => None,
                 Some(unit_name) => {
-                    // Accept an ASCII spelling for microseconds as well.
-                    let unit_name = if unit_name == "us" { "µs" } else { unit_name };
+                    // Accept an ASCII spelling for microseconds as well, and
+                    // B for billions, which hyperfine 2.0 used instead of G.
+                    let unit_name = match unit_name {
+                        "us" => "µs",
+                        "B" if metric.is_counter() => "G",
+                        unit_name => unit_name,
+                    };
                     match metric.units().iter().find(|unit| unit.symbol == unit_name) {
                         Some(unit) => Some(*unit),
                         None => bail!(
@@ -258,6 +263,78 @@ impl MetricSelection {
     pub fn csv_unit(self) -> Unit {
         self.unit.unwrap_or_else(|| self.metric.base_unit())
     }
+
+    /// Choose the decimals for a row of values with this mean, shown in
+    /// `unit`. Counter rows show four significant digits of the mean, so
+    /// that small differences between counts remain visible, with up to nine
+    /// decimals for a unit much larger than the values. Times and memory keep
+    /// fixed decimals.
+    pub fn row_format(self, unit: Unit, mean: f64) -> RowFormat {
+        if !self.metric.is_counter() {
+            return RowFormat::of(unit);
+        }
+        let scaled = (mean / unit.scale).abs();
+        let decimals = if scaled == 0.0 {
+            0
+        } else {
+            (3.0 - scaled.log10().floor()).clamp(0.0, 9.0) as usize
+        };
+        RowFormat { unit, decimals }
+    }
+
+    /// Choose the unit and decimals for a row of the terminal report. An
+    /// automatic unit follows the reference row, so that rows compare easily,
+    /// unless a counter row would need more than three decimals in it. Then
+    /// the row gets its own unit, which every terminal value shows anyway.
+    pub fn report_format(self, reference_mean: Option<f64>, mean: f64) -> RowFormat {
+        let scale_mean = reference_mean.filter(|&mean| mean != 0.0).unwrap_or(mean);
+        let format = self.row_format(self.display_unit(scale_mean), mean);
+        if self.unit.is_none() && format.decimals > 3 {
+            self.row_format(self.display_unit(mean), mean)
+        } else {
+            format
+        }
+    }
+
+    /// Format a single value with its unit, like a report row with this mean.
+    pub fn format(self, value: f64) -> String {
+        self.row_format(self.display_unit(value), value)
+            .with_unit(value)
+    }
+}
+
+/// How a row of values is shown: their unit and number of decimals.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowFormat {
+    pub unit: Unit,
+    pub decimals: usize,
+}
+
+impl RowFormat {
+    /// Show values in `unit` with its usual decimals: three for seconds, one
+    /// otherwise.
+    pub fn of(unit: Unit) -> Self {
+        Self {
+            unit,
+            decimals: if unit.symbol == "s" { 3 } else { 1 },
+        }
+    }
+
+    /// Format a value in canonical units as a number in this unit.
+    pub fn value(self, value: f64) -> String {
+        format!("{:.*}", self.decimals, value / self.unit.scale)
+    }
+
+    /// Format a value in canonical units as a number with the unit symbol,
+    /// which unscaled counts omit.
+    pub fn with_unit(self, value: f64) -> String {
+        let value = self.value(value);
+        if self.unit.symbol == "count" {
+            value
+        } else {
+            format!("{value} {}", self.unit.symbol)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -272,18 +349,16 @@ impl Unit {
         Self { symbol, scale }
     }
 
+    /// Format a value in canonical units with this unit and its usual
+    /// decimals.
     pub fn format(self, value: f64) -> String {
-        let value = self.format_value(value);
-        if self.symbol == "count" {
-            value
-        } else {
-            format!("{value} {}", self.symbol)
-        }
+        RowFormat::of(self).with_unit(value)
     }
 
+    /// Format a value in canonical units as a number in this unit with its
+    /// usual decimals.
     pub fn format_value(self, value: f64) -> String {
-        let precision = if self.symbol == "s" { 3 } else { 1 };
-        format!("{:.precision$}", value / self.scale)
+        RowFormat::of(self).value(value)
     }
 }
 
@@ -320,7 +395,7 @@ const COUNT_UNITS: &[Unit] = &[
     Unit::new("count", 1.0),
     Unit::new("k", 1e3),
     Unit::new("M", 1e6),
-    Unit::new("B", 1e9),
+    Unit::new("G", 1e9),
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -384,14 +459,15 @@ impl Change {
     /// Format the change of the mean relative to the reference mean, with its
     /// 95% confidence interval, like `+19.9% [+19.5% … +20.3%]`. If the
     /// reference mean is zero or isn't significantly above zero, a percentage
-    /// is meaningless, so show the difference in `unit` instead.
-    pub fn format(&self, unit: Unit) -> String {
+    /// is meaningless, so show the difference as the row shows its values
+    /// instead.
+    pub fn format(&self, row: RowFormat) -> String {
         // Equal zero means have nothing to compare.
         if self.mean == 0.0 && self.reference_mean == 0.0 {
             return "0".to_owned();
         }
         if !self.is_relative() {
-            return self.format_difference(unit);
+            return self.format_difference(row);
         }
 
         // Show as many decimals as the nearer bound's distance from the change
@@ -426,19 +502,19 @@ impl Change {
         }
     }
 
-    /// Format the difference of the means in `unit`, with its 95% confidence
-    /// interval unless that rounds to zero.
-    fn format_difference(&self, unit: Unit) -> String {
-        // Format values in the unit, with a sign and the unit's symbol unless
-        // it is a count.
+    /// Format the difference of the means in the row's unit, with its 95%
+    /// confidence interval unless that rounds to zero.
+    fn format_difference(&self, row: RowFormat) -> String {
+        // Format values like the row, with a sign and the unit unless it is a
+        // count.
         let diff = self.mean - self.reference_mean;
-        let suffix = if unit.symbol == "count" {
+        let unit = if row.unit.symbol == "count" {
             String::new()
         } else {
-            format!(" {}", unit.symbol)
+            format!(" {}", row.unit.symbol)
         };
         let value = |value: f64| {
-            let text = unit.format_value(value);
+            let text = row.value(value);
             signed(if value > 0.0 {
                 format!("+{text}")
             } else {
@@ -450,15 +526,15 @@ impl Change {
         let half_width = self
             .comparison
             .map(|comparison| comparison.half_width)
-            .filter(|&half_width| !is_zero(&unit.format_value(half_width)));
+            .filter(|&half_width| !is_zero(&row.value(half_width)));
         match half_width {
             Some(half_width) => format!(
-                "{}{suffix} [{}{suffix} … {}{suffix}]",
+                "{}{unit} [{}{unit} … {}{unit}]",
                 value(diff),
                 value(diff - half_width),
                 value(diff + half_width)
             ),
-            None => format!("{}{suffix}", value(diff)),
+            None => format!("{}{unit}", value(diff)),
         }
     }
 
@@ -539,8 +615,11 @@ mod tests {
         }
     }
 
-    /// The unit of unscaled counts.
-    const COUNT: Unit = Unit::new("count", 1.0);
+    /// Unscaled counts with one decimal.
+    const COUNT: RowFormat = RowFormat {
+        unit: Unit::new("count", 1.0),
+        decimals: 1,
+    };
 
     /// Large significant changes include factors, small or uncertain ones don't.
     #[test]
@@ -662,7 +741,7 @@ mod tests {
     /// absolute changes, without a factor.
     #[test]
     fn changes_from_zero_means() {
-        let microseconds = Unit::new("µs", 1e-6);
+        let microseconds = RowFormat::of(Unit::new("µs", 1e-6));
         let zero = stats(&[0.0, 0.0, 0.0]);
         let some = stats(&[1e-6, 2e-6, 3e-6]);
 
@@ -734,10 +813,10 @@ mod tests {
 
         let instructions = MetricSelection::parse_list("instructions").unwrap()[0];
         assert_eq!(instructions.csv_unit().symbol, "count");
-        assert_eq!(
-            instructions.display_unit(143.2e9).format(143.2e9),
-            "143.2 B"
-        );
+        assert_eq!(instructions.format(143.2e9), "143.2 G");
+        // hyperfine 2.0 called billions B.
+        assert_eq!(selections[0].unit.unwrap().symbol, "G");
+        assert_eq!(selections[1].unit.unwrap().symbol, "B");
         for invalid in [
             "",
             "unknown",
@@ -766,7 +845,7 @@ mod tests {
         measurements.measurements[1].memory_peak_resident = Some(Information::new::<byte>(30.0));
         let stats = Metric::MemoryPeakResident.summarize(&measurements).unwrap();
         assert_eq!(stats.mean, 20.0);
-        let bytes = Unit::new("B", 1.0);
+        let bytes = RowFormat::of(Unit::new("B", 1.0));
         assert_eq!(stats.change_from(&single).format(bytes), "+100.0%");
         assert_eq!(single.change_from(&stats).format(bytes), "-50.0%");
         assert_eq!(
@@ -781,5 +860,66 @@ mod tests {
         approx::assert_relative_eq!(stats.stddev.unwrap(), 200.0_f64.sqrt());
         let zero = Metric::TimeWallClock.summarize(&measurements).unwrap();
         assert_eq!(zero.change_from(&zero).format(bytes), "0");
+    }
+
+    /// Counter rows show four significant digits of the mean, in every unit.
+    #[test]
+    fn counter_rows_show_four_significant_digits() {
+        let instructions = MetricSelection::parse_list("instructions").unwrap()[0];
+        for (value, expected) in [
+            (1_523.0, "1.523 k"),
+            (15_230.0, "15.23 k"),
+            (152_300.0, "152.3 k"),
+            (1_523_000.0, "1.523 M"),
+            (1.5e9, "1.500 G"),
+            (999.0, "999.0"),
+            (5.0, "5.000"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(instructions.format(value), expected);
+        }
+
+        // The mean's decimals apply to the whole row.
+        let mega = instructions.row_format(Unit::new("M", 1e6), 1_523_000.0);
+        assert_eq!(mega.value(2_000.0), "0.002");
+
+        // Times and memory keep their decimals.
+        let wall_clock = MetricSelection::default();
+        assert_eq!(wall_clock.format(1.5234), "1.523 s");
+        assert_eq!(wall_clock.format(0.0015234), "1.5 ms");
+        let memory = MetricSelection::parse_list("memory_peak_resident").unwrap()[0];
+        assert_eq!(memory.format(1_597_000.0), "1.5 MiB");
+    }
+
+    /// Terminal rows follow the reference row's automatic unit unless that
+    /// would need more than three decimals; explicit units always apply.
+    #[test]
+    fn report_rows_fall_back_to_their_own_unit() {
+        let instructions = MetricSelection::parse_list("instructions").unwrap()[0];
+        let format = instructions.report_format(Some(1.5e9), 1.2e9);
+        assert_eq!(format.with_unit(1.2e9), "1.200 G");
+        let format = instructions.report_format(Some(1.5e9), 1_523.0);
+        assert_eq!(format.with_unit(1_523.0), "1.523 k");
+        let format = instructions.report_format(Some(1.5e9), 1.5e7);
+        assert_eq!(format.with_unit(1.5e7), "15.00 M");
+        let format = instructions.report_format(Some(0.0), 1_523.0);
+        assert_eq!(format.with_unit(1_523.0), "1.523 k");
+
+        // An explicit unit is honored with up to nine decimals.
+        let giga = MetricSelection::parse_list("instructions:G").unwrap()[0];
+        let format = giga.report_format(Some(1.5e9), 1_523.0);
+        assert_eq!(format.with_unit(1_523.0), "0.000001523 G");
+        assert_eq!(format.with_unit(2.0), "0.000000002 G");
+
+        // A zero mean has no significant digits to show.
+        let format = instructions.report_format(Some(1.5e9), 0.0);
+        assert_eq!(format.with_unit(0.0), "0 G");
+
+        // Times keep following the reference row's unit.
+        let wall_clock = MetricSelection::default();
+        assert_eq!(
+            wall_clock.report_format(Some(1.0), 0.001).with_unit(0.001),
+            "0.001 s"
+        );
     }
 }

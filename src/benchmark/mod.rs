@@ -302,7 +302,7 @@ impl<'a> Benchmark<'a> {
         if let Some(bar) = progress_bar.as_ref() {
             let primary = self.options.metrics[0];
             let value = primary.metric.value(&measurement).unwrap();
-            let estimate = primary.display_unit(value).format(value);
+            let estimate = primary.format(value);
             finish_initial_measurement(bar, format!("Current estimate: {}", estimate.green()));
         }
 
@@ -351,7 +351,7 @@ impl<'a> Benchmark<'a> {
                 let mean = primary_total / measurements.len() as f64;
                 bar.set_message(format!(
                     "Current estimate: {}",
-                    primary.display_unit(mean).format(mean).green()
+                    primary.format(mean).green()
                 ));
             }
 

@@ -1,6 +1,6 @@
 use super::Exporter;
 use crate::benchmark::benchmark_result::BenchmarkResult;
-use crate::benchmark::measurement::{Measurement, Measurements};
+use crate::benchmark::measurement::{HardwareCounters, Measurement, Measurements};
 use crate::export::asciidoc::AsciidocExporter;
 use crate::export::markdown::MarkdownExporter;
 use crate::export::orgmode::OrgmodeExporter;
@@ -497,4 +497,46 @@ fn test_markup_export_manual_s() {
 
     Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
     "#);
+}
+
+/// Return a benchmark result whose runs counted the given instructions.
+fn counted(command: &str, instructions: &[u64]) -> BenchmarkResult {
+    BenchmarkResult {
+        command: command.to_owned(),
+        display_name: command.to_owned(),
+        measurements: Measurements::new(
+            instructions
+                .iter()
+                .map(|&count| Measurement {
+                    hardware_counters: HardwareCounters {
+                        instructions: Some(count),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// A counter column keeps one unit, so rows of very different magnitudes get
+/// as many decimals as their four significant digits need.
+#[test]
+fn test_markup_export_counters_of_different_magnitudes() {
+    let results = [
+        counted("large", &[1_500_000_000, 1_502_000_000]),
+        counted("small", &[1_523, 1_525]),
+    ];
+    let exporter = MarkdownExporter::default();
+    let metrics = MetricSelection::parse_list("instructions").unwrap();
+    let output = String::from_utf8(exporter.serialize(&results, &metrics).unwrap()).unwrap();
+    insta::assert_snapshot!(output, @"
+    | Command | Mean Instructions [G] | Δ (95% CI) | Factor |
+    |:---|---:|---:|:---|
+    | `large` | 1.501 ± 0.001 |  |  |
+    | `small` | 0.000001524 ± 0.000000001 | -100.0% | (984908.1x less) |
+
+    Δ: change of the mean vs. the first command [95% CI]; significant (Welch's t-test, p < 0.05) if the CI excludes 0.
+    ");
 }
