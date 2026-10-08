@@ -16,7 +16,7 @@ use crate::options::{CommandOutputPolicy, ExecutorKind, Options, OutputStyleOpti
 use crate::outlier_detection::{outlier_shift, OUTLIER_THRESHOLD};
 use crate::output::console_writeln;
 use crate::output::progress_bar::{
-    finish_initial_measurement, get_progress_bar, set_benchmark_header, start_initial_measurement,
+    finish_initial_measurement, new_progress_bar, set_benchmark_header, start_initial_measurement,
 };
 use crate::output::report;
 use crate::output::warnings::{OutlierWarningOptions, Warnings};
@@ -26,17 +26,31 @@ use benchmark_result::BenchmarkResult;
 
 use anyhow::{anyhow, bail, Result};
 use colored::*;
+use indicatif::ProgressBar;
 
 use self::executor::Executor;
 
 /// Threshold for warning about fast execution time
 pub const MIN_EXECUTION_TIME: Time = const_time_from_seconds(0.005);
 
+/// The benchmark of one command: its settings, derived once, and the
+/// measurements so far. Drivers call its phases in order, sequentially or
+/// interleaved with other commands, and own the progress bars that the phases
+/// update.
 pub struct Benchmark<'a> {
     number: usize,
     command: &'a Command<'a>,
     options: &'a Options,
     executor: &'a dyn Executor,
+    output_policy: &'a CommandOutputPolicy,
+    preparation_command: Option<Command<'a>>,
+    conclusion_command: Option<Command<'a>>,
+    /// The heading shown above progress bars while this command runs.
+    progress_header: String,
+    measurements: Measurements,
+    /// The sum of the primary metric over all measured runs.
+    primary_total: f64,
+    all_succeeded: bool,
 }
 
 impl<'a> Benchmark<'a> {
@@ -46,11 +60,33 @@ impl<'a> Benchmark<'a> {
         options: &'a Options,
         executor: &'a dyn Executor,
     ) -> Self {
+        // Pick this command's prepare and conclude commands, which can be
+        // given once for all commands or once per command.
+        let parametrized = |values: &'a Vec<String>| {
+            let expression = if values.len() == 1 {
+                &values[0]
+            } else {
+                &values[number]
+            };
+            Command::new_parametrized(None, expression, command.get_parameters().iter().cloned())
+        };
+
         Benchmark {
             number,
             command,
             options,
             executor,
+            output_policy: &options.command_output_policies[number],
+            preparation_command: options.preparation_command.as_ref().map(parametrized),
+            conclusion_command: options.conclusion_command.as_ref().map(parametrized),
+            progress_header: format!(
+                "{}: {}",
+                format!("Benchmark {}", number + 1).bold(),
+                command.get_name_with_unused_parameters().white().bold()
+            ),
+            measurements: Measurements::default(),
+            primary_total: 0.0,
+            all_succeeded: true,
         }
     }
 
@@ -171,222 +207,162 @@ impl<'a> Benchmark<'a> {
         Ok(())
     }
 
-    /// Run the benchmark for a single command
-    pub fn run(&self, reference: Option<&BenchmarkResult>) -> Result<BenchmarkResult> {
-        let mut measurements = Measurements::default();
+    /// Run the preparation command for an iteration, if there is one.
+    fn prepare(&self, iteration: BenchmarkIteration) -> Result<Option<Measurement>> {
+        self.preparation_command
+            .as_ref()
+            .map(|cmd| self.run_preparation_command(cmd, self.output_policy, iteration))
+            .transpose()
+    }
 
-        let output_policy = &self.options.command_output_policies[self.number];
+    /// Run the conclusion command for an iteration, if there is one.
+    fn conclude(&self, iteration: BenchmarkIteration) -> Result<Option<Measurement>> {
+        self.conclusion_command
+            .as_ref()
+            .map(|cmd| self.run_conclusion_command(cmd, self.output_policy, iteration))
+            .transpose()
+    }
 
-        let preparation_command = self.options.preparation_command.as_ref().map(|values| {
-            let preparation_command = if values.len() == 1 {
-                &values[0]
-            } else {
-                &values[self.number]
-            };
-            Command::new_parametrized(
-                None,
-                preparation_command,
-                self.command.get_parameters().iter().cloned(),
-            )
-        });
+    /// Run the setup command, if there is one.
+    fn setup(&self) -> Result<()> {
+        self.run_setup_command(
+            self.command.get_parameters().iter().cloned(),
+            self.output_policy,
+        )?;
+        Ok(())
+    }
 
-        let run_preparation_command = |iteration: executor::BenchmarkIteration| {
-            preparation_command
-                .as_ref()
-                .map(|cmd| self.run_preparation_command(cmd, output_policy, iteration))
-                .transpose()
-        };
+    /// Run the cleanup command, if there is one.
+    fn cleanup(&self) -> Result<()> {
+        self.run_cleanup_command(
+            self.command.get_parameters().iter().cloned(),
+            self.output_policy,
+        )?;
+        Ok(())
+    }
 
-        let conclusion_command = self.options.conclusion_command.as_ref().map(|values| {
-            let conclusion_command = if values.len() == 1 {
-                &values[0]
-            } else {
-                &values[self.number]
-            };
-            Command::new_parametrized(
-                None,
-                conclusion_command,
-                self.command.get_parameters().iter().cloned(),
-            )
-        });
-        let run_conclusion_command = |iteration: executor::BenchmarkIteration| {
-            conclusion_command
-                .as_ref()
-                .map(|cmd| self.run_conclusion_command(cmd, output_policy, iteration))
-                .transpose()
-        };
-
-        self.run_setup_command(self.command.get_parameters().iter().cloned(), output_policy)?;
-
-        let progress_header = format!(
-            "{}: {}",
-            format!("Benchmark {}", self.number + 1).bold(),
-            self.command
-                .get_name_with_unused_parameters()
-                .white()
-                .bold()
-        );
-
-        // Warmup phase
-        if self.options.warmup_count > 0 {
-            let progress_bar = if self.options.output_style != OutputStyleOption::Disabled {
-                Some(get_progress_bar(
-                    self.options.warmup_count,
-                    "Performing warmup runs",
-                    self.options.output_style,
-                ))
-            } else {
-                None
-            };
-
-            if let Some(bar) = &progress_bar {
-                set_benchmark_header(bar, progress_header.clone());
-            }
-
-            for i in 0..self.options.warmup_count {
-                let warmup_iteration = BenchmarkIteration::Warmup(i);
-                let _ = run_preparation_command(warmup_iteration)?;
-                let _ = self.executor.run_command_and_measure(
-                    self.command,
-                    warmup_iteration,
-                    None,
-                    output_policy,
-                )?;
-                let _ = run_conclusion_command(warmup_iteration)?;
-                if let Some(bar) = progress_bar.as_ref() {
-                    bar.inc(1)
-                }
-            }
-            if let Some(bar) = progress_bar.as_ref() {
-                bar.finish_and_clear()
-            }
+    /// Perform warmup run `i` between its preparation and conclusion.
+    fn warmup(&self, i: u64, bar: Option<&ProgressBar>) -> Result<()> {
+        let iteration = BenchmarkIteration::Warmup(i);
+        self.prepare(iteration)?;
+        self.executor
+            .run_command_and_measure(self.command, iteration, None, self.output_policy)?;
+        self.conclude(iteration)?;
+        if let Some(bar) = bar {
+            bar.inc(1)
         }
+        Ok(())
+    }
 
-        // Set up progress bar (and spinner for initial measurement)
-        let progress_bar = if self.options.output_style != OutputStyleOption::Disabled {
-            Some(get_progress_bar(
-                self.options.run_bounds.min,
-                if preparation_command.is_some() {
-                    "Running preparation command"
-                } else {
-                    "Initial run"
-                },
-                self.options.output_style,
-            ))
-        } else {
-            None
-        };
-
-        if let Some(bar) = &progress_bar {
-            set_benchmark_header(bar, progress_header);
-        }
-
-        let benchmark_iteration = BenchmarkIteration::Benchmark(0);
-        let preparation_result = run_preparation_command(benchmark_iteration)?;
+    /// Perform the first measured run, showing its elapsed time on the bar,
+    /// and return how many runs this command needs in total.
+    fn initial_run(&mut self, bar: Option<&ProgressBar>) -> Result<u64> {
+        let iteration = BenchmarkIteration::Benchmark(0);
+        let preparation_result = self.prepare(iteration)?;
         let preparation_overhead = preparation_result.map_or(Time::zero(), |res| {
             res.time_wall_clock + self.executor.time_overhead()
         });
 
         // Initial timing run
-        if let Some(bar) = progress_bar.as_ref() {
+        if let Some(bar) = bar {
             start_initial_measurement(bar, Instant::now());
         }
         let measurement = self.executor.run_command_and_measure(
             self.command,
-            benchmark_iteration,
+            iteration,
             None,
-            output_policy,
+            self.output_policy,
         )?;
         self.validate_measurement(&measurement)?;
-        let mut all_succeeded = measurement.exit_status.success();
+        self.all_succeeded = measurement.exit_status.success();
 
-        if let Some(bar) = progress_bar.as_ref() {
-            let primary = self.options.metrics[0];
+        let primary = self.options.metrics[0];
+        if let Some(bar) = bar {
             let value = primary.metric.value(&measurement).unwrap();
             let estimate = primary.format(value);
             finish_initial_measurement(bar, format!("Current estimate: {}", estimate.green()));
         }
 
-        let conclusion_result = run_conclusion_command(benchmark_iteration)?;
+        let conclusion_result = self.conclude(iteration)?;
         let conclusion_overhead = conclusion_result.map_or(Time::zero(), |res| {
             res.time_wall_clock + self.executor.time_overhead()
         });
 
-        // Determine number of benchmark runs
-        let runs_in_min_time = (self.options.min_benchmarking_time
-            / (measurement.time_wall_clock
+        // Determine number of benchmark runs. Keep this summation order: run
+        // counts in snapshots depend on its rounding.
+        let count = self.run_count(
+            measurement.time_wall_clock
                 + self.executor.time_overhead()
                 + preparation_overhead
-                + conclusion_overhead))
-            .get::<quantity::ratio>() as u64;
-
-        let count = {
-            let min = cmp::max(runs_in_min_time, self.options.run_bounds.min);
-
-            self.options
-                .run_bounds
-                .max
-                .as_ref()
-                .map(|max| cmp::min(min, *max))
-                .unwrap_or(min)
-        };
-
-        let count_remaining = count - 1;
+                + conclusion_overhead,
+        );
 
         // Save the first result
+        self.primary_total = primary.metric.value(&measurement).unwrap();
+        self.measurements.push(measurement);
+        Ok(count)
+    }
+
+    /// Return how many runs at `cost` each fill the minimum benchmarking time,
+    /// within the bounds set by `--runs`, `--min-runs`, and `--max-runs`.
+    fn run_count(&self, cost: Time) -> u64 {
+        let runs_in_min_time =
+            (self.options.min_benchmarking_time / cost).get::<quantity::ratio>() as u64;
+        let min = cmp::max(runs_in_min_time, self.options.run_bounds.min);
+        self.options
+            .run_bounds
+            .max
+            .as_ref()
+            .map(|max| cmp::min(min, *max))
+            .unwrap_or(min)
+    }
+
+    /// Perform measured run `i` (from 1) between its preparation and
+    /// conclusion, showing the current estimate on the bar.
+    fn run_iteration(&mut self, i: u64, bar: Option<&ProgressBar>) -> Result<()> {
+        let iteration = BenchmarkIteration::Benchmark(i);
         let primary = self.options.metrics[0];
-        let mut primary_total = primary.metric.value(&measurement).unwrap();
-        measurements.push(measurement);
-
-        // Re-configure the progress bar
-        if let Some(bar) = progress_bar.as_ref() {
-            bar.set_length(count);
-            bar.inc(1);
+        if let Some(bar) = bar {
+            let mean = self.primary_total / self.measurements.len() as f64;
+            bar.set_message(format!(
+                "Current estimate: {}",
+                primary.format(mean).green()
+            ));
         }
 
-        // Gather statistics (perform the actual benchmark)
-        for i in 0..count_remaining {
-            let benchmark_iteration = BenchmarkIteration::Benchmark(i + 1);
+        self.prepare(iteration)?;
 
-            if let Some(bar) = progress_bar.as_ref() {
-                let mean = primary_total / measurements.len() as f64;
-                bar.set_message(format!(
-                    "Current estimate: {}",
-                    primary.format(mean).green()
-                ));
-            }
+        let measurement = self.executor.run_command_and_measure(
+            self.command,
+            iteration,
+            None,
+            self.output_policy,
+        )?;
+        self.validate_measurement(&measurement)?;
+        let success = measurement.exit_status.success();
+        self.primary_total += primary.metric.value(&measurement).unwrap();
+        self.measurements.push(measurement);
 
-            run_preparation_command(benchmark_iteration)?;
+        self.all_succeeded = self.all_succeeded && success;
 
-            let measurement = self.executor.run_command_and_measure(
-                self.command,
-                benchmark_iteration,
-                None,
-                output_policy,
-            )?;
-            self.validate_measurement(&measurement)?;
-            let success = measurement.exit_status.success();
-            primary_total += primary.metric.value(&measurement).unwrap();
-            measurements.push(measurement);
-
-            all_succeeded = all_succeeded && success;
-
-            if let Some(bar) = progress_bar.as_ref() {
-                bar.inc(1)
-            }
-
-            run_conclusion_command(benchmark_iteration)?;
+        if let Some(bar) = bar {
+            bar.inc(1)
         }
 
-        if let Some(bar) = progress_bar.as_ref() {
-            bar.finish_and_clear()
-        }
+        self.conclude(iteration)?;
+        Ok(())
+    }
 
+    /// Print the report and warnings for the completed runs, comparing them
+    /// with the reference benchmark.
+    fn print_summary(&self, reference: Option<&BenchmarkResult>) -> Result<()> {
+        let measurements = &self.measurements;
+        let primary = self.options.metrics[0];
         if self.options.output_style != OutputStyleOption::Disabled {
             report::print(
                 self.number,
                 &self.command.get_name_with_unused_parameters(),
-                &measurements,
+                measurements,
                 &self.options.metrics,
                 self.options.skip_unavailable_metrics,
                 reference,
@@ -411,7 +387,7 @@ impl<'a> Benchmark<'a> {
         }
 
         // Check program exit codes
-        if !all_succeeded {
+        if !self.all_succeeded {
             warnings.push(Warnings::NonZeroExitCode);
         }
 
@@ -481,14 +457,16 @@ impl<'a> Benchmark<'a> {
         if self.options.output_style != OutputStyleOption::Disabled {
             console_writeln!(io::stdout(), " ")?;
         }
+        Ok(())
+    }
 
-        self.run_cleanup_command(self.command.get_parameters().iter().cloned(), output_policy)?;
-
+    /// Return the result of the completed benchmark.
+    fn into_result(self) -> BenchmarkResult {
         let command = self.command.get_command_line();
         let name = self.command.get_name();
         let name = (name != command).then_some(name);
 
-        Ok(BenchmarkResult {
+        BenchmarkResult {
             command,
             name,
             environment: self
@@ -497,7 +475,7 @@ impl<'a> Benchmark<'a> {
                 .map(|(name, value)| (name.to_owned(), value))
                 .collect(),
             display_name: self.command.get_name_with_unused_parameters(),
-            measurements,
+            measurements: self.measurements,
             parameters: self
                 .command
                 .get_parameters()
@@ -511,7 +489,59 @@ impl<'a> Benchmark<'a> {
                     )
                 })
                 .collect(),
-        })
+        }
+    }
+
+    /// Run the benchmark for a single command
+    pub fn run(mut self, reference: Option<&BenchmarkResult>) -> Result<BenchmarkResult> {
+        self.setup()?;
+
+        // Warmup phase
+        let style = self.options.output_style;
+        if self.options.warmup_count > 0 {
+            let bar = new_progress_bar(self.options.warmup_count, "Performing warmup runs", style);
+            if let Some(bar) = &bar {
+                set_benchmark_header(bar, self.progress_header.clone());
+            }
+            for i in 0..self.options.warmup_count {
+                self.warmup(i, bar.as_ref())?;
+            }
+            if let Some(bar) = &bar {
+                bar.finish_and_clear()
+            }
+        }
+
+        // Set up progress bar (and spinner for initial measurement)
+        let bar = new_progress_bar(self.options.run_bounds.min, self.initial_message(), style);
+        if let Some(bar) = &bar {
+            set_benchmark_header(bar, self.progress_header.clone());
+        }
+        let count = self.initial_run(bar.as_ref())?;
+        if let Some(bar) = &bar {
+            bar.set_length(count);
+            bar.inc(1);
+        }
+
+        // Gather statistics (perform the actual benchmark)
+        for i in 1..count {
+            self.run_iteration(i, bar.as_ref())?;
+        }
+        if let Some(bar) = &bar {
+            bar.finish_and_clear()
+        }
+
+        self.print_summary(reference)?;
+        self.cleanup()?;
+        Ok(self.into_result())
+    }
+
+    /// Return the progress message shown before the first measured run.
+    fn initial_message(&self) -> &'static str {
+        if self.preparation_command.is_some() {
+            "Running preparation command"
+        } else {
+            "Initial run"
+        }
     }
 }
 

@@ -68,3 +68,8 @@ pub fn get_progress_bar(length: u64, msg: &str, option: OutputStyleOption) -> Pr
 
     progress_bar
 }
+
+/// Return a pre-configured progress bar, or `None` if all output is disabled.
+pub fn new_progress_bar(length: u64, msg: &str, option: OutputStyleOption) -> Option<ProgressBar> {
+    (option != OutputStyleOption::Disabled).then(|| get_progress_bar(length, msg, option))
+}
