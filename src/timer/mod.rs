@@ -22,6 +22,7 @@ use std::os::fd::AsFd;
 use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
 use crate::benchmark::measurement::Measurement;
+use crate::metric::Metric;
 use wall_clock_timer::WallClockTimer;
 
 use std::io::Read;
@@ -60,13 +61,22 @@ fn discard(output: ChildStdout) {
     }
 }
 
+/// What a run collects besides its wall-clock time, CPU times, peak memory and
+/// exit status.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Collection {
+    /// Hardware counter metrics to count, without duplicates. Counting costs
+    /// time on every context switch of the command, so nothing is opened when
+    /// this is empty.
+    pub counters: Vec<Metric>,
+}
+
 /// Execute the given command and return a timing summary
-pub fn execute_and_measure(
-    mut command: Command,
-    _collect_hardware_counters: bool,
-) -> Result<Measurement> {
+pub fn execute_and_measure(mut command: Command, _collection: &Collection) -> Result<Measurement> {
+    // Open counters before spawning: the child inherits them and enables them at exec.
     #[cfg(target_os = "linux")]
-    let counters = _collect_hardware_counters.then(linux_counters::CounterGroup::new);
+    let counters = (!_collection.counters.is_empty())
+        .then(|| linux_counters::CounterGroup::new(&_collection.counters));
     #[cfg(not(windows))]
     let cpu_timer = self::unix_timer::CPUTimer::start();
 
@@ -94,11 +104,11 @@ pub fn execute_and_measure(
 
     #[cfg(target_os = "macos")]
     let (time_wall_clock, hardware_counters) =
-        if _collect_hardware_counters && macos_counters::wait(&mut child).is_ok() {
+        if !_collection.counters.is_empty() && macos_counters::wait(&mut child).is_ok() {
             // Stop timing before querying counters, but leave the child available for wait4.
             (
                 Some(wallclock_timer.stop()),
-                macos_counters::read(child.id()),
+                macos_counters::read(child.id(), &_collection.counters),
             )
         } else {
             (None, Default::default())

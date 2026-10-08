@@ -1346,6 +1346,57 @@ fn hyperfine_iteration_env_var_in_prepare_and_conclude_commands() {
     );
 }
 
+/// Run a short benchmark with the given metrics and return the hardware
+/// counters recorded for its runs, or `None` if a selected counter is
+/// unavailable on this host.
+#[cfg(target_os = "linux")]
+fn exported_counters(metrics: &str) -> Option<Vec<String>> {
+    const COUNTERS: [&str; 5] = [
+        "cpu_cycles",
+        "instructions",
+        "cache_references",
+        "cache_misses",
+        "branch_misses",
+    ];
+
+    // Benchmark a trivial command, exporting its runs as JSON on stdout.
+    let output = hyperfine()
+        .args(["--runs=2", "--style=none", "--export-json=-"])
+        .arg(format!("--metrics={metrics}"))
+        .arg("echo")
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("is unavailable"), "{}", stderr);
+        return None;
+    }
+
+    // Collect the counter names that any run recorded.
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut counters: Vec<String> = json["results"][0]["measurements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|run| run.as_object().unwrap().keys())
+        .filter(|key| COUNTERS.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    counters.sort();
+    counters.dedup();
+    Some(counters)
+}
+
+/// Runs count only the selected hardware counters, so unselected ones cannot perturb them.
+#[cfg(target_os = "linux")]
+#[test]
+fn counts_only_selected_hardware_counters() {
+    assert_eq!(exported_counters("time_wall_clock"), Some(vec![]));
+    if let Some(counters) = exported_counters("instructions") {
+        assert_eq!(counters, ["instructions"]);
+    }
+}
+
 #[test]
 fn json_export_basic() {
     let _settings = json_snapshot_settings().bind_to_scope();

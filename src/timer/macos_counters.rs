@@ -3,6 +3,7 @@ use std::mem::MaybeUninit;
 use std::process::Child;
 
 use crate::benchmark::measurement::HardwareCounters;
+use crate::metric::Metric;
 
 /// Wait for exit without reaping: proc_pid_rusage can still inspect the zombie,
 /// and the existing wait4 call can subsequently collect CPU times and peak RSS.
@@ -29,7 +30,9 @@ pub fn wait(child: &mut Child) -> io::Result<()> {
     }
 }
 
-pub fn read(pid: u32) -> HardwareCounters {
+/// Read the selected counters of an exited, unreaped child. Other counters
+/// stay unset, so the results are the same as on Linux.
+pub fn read(pid: u32, metrics: &[Metric]) -> HardwareCounters {
     let mut usage = MaybeUninit::<libc::rusage_info_v4>::zeroed();
     // SAFETY: the buffer has the layout and size requested by RUSAGE_INFO_V4.
     // Despite the pointer-to-pointer signature, this API writes directly into the buffer.
@@ -45,11 +48,18 @@ pub fn read(pid: u32) -> HardwareCounters {
     }
     // SAFETY: the call succeeded and initialized the buffer.
     let usage = unsafe { usage.assume_init() };
-    HardwareCounters {
+    let mut counters = HardwareCounters::default();
+    for &metric in metrics {
+        let value = match metric {
+            Metric::CpuCycles => usage.ri_cycles,
+            Metric::Instructions => usage.ri_instructions,
+            _ => continue,
+        };
         // Like macOS time(1), omit zero counters: the API can succeed on systems
         // where instruction/cycle accounting is unavailable.
-        cpu_cycles: (usage.ri_cycles != 0).then_some(usage.ri_cycles),
-        instructions: (usage.ri_instructions != 0).then_some(usage.ri_instructions),
-        ..Default::default()
+        if let Some(slot) = counters.slot(metric) {
+            *slot = (value != 0).then_some(value);
+        }
     }
+    counters
 }

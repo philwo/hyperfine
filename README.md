@@ -251,6 +251,13 @@ The following metrics are available:
 
 Note that hardware counters are not available when a shell is enabled (`--shell=..`).
 
+Hardware counters are only opened when a counter metric is selected, because counting slows
+down the benchmarked command: every context switch of its processes has to save and restore
+the counters, and in a virtual machine, each of these updates traps to the hypervisor. Commands
+that switch often, such as programs that communicate through pipes, sockets, or FUSE, can take
+several times as long on bare metal, and over ten times as long in a virtual machine. Measure
+the wall-clock time of such commands in a separate run without counter metrics.
+
 Time measurements support units `ns`, `us`, `ms`, `s`, `min`, and `h`. Memory measurements
 support `B`, `kB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, and `TiB`. Hardware counters
 support `count` (1), `k` (thousand), `M` (million), and `B` (billion).
@@ -281,8 +288,9 @@ You can use the `--export-markdown <file>` option to create tables like the foll
 
 #### JSON
 
-The JSON export includes all available metrics listed in [Choosing metrics and units](#choosing-metrics-and-units)
-for each measured run (excluding warmup runs).
+The JSON export includes all collected metrics for each measured run (excluding warmup runs):
+all time metrics, peak memory where supported, and the hardware counters selected with
+`--metrics` (see [Choosing metrics and units](#choosing-metrics-and-units)).
 
 The JSON output is useful if you want to analyze the benchmark results in more detail. The
 [`scripts/`](https://github.com/sharkdp/hyperfine/tree/master/scripts) folder includes a lot

@@ -1,3 +1,9 @@
+# Unreleased
+
+## Bugfixes
+
+- Open hardware counters only when a counter metric is selected. Since 2.0, every benchmark run on Linux counted five hardware events even when only wall-clock time was selected, which made commands that switch contexts often (pipes, FUSE) up to 2.6x slower, or 23x in a virtual machine. JSON exports now contain only the selected counters.
+
 # v2.0.0
 
 See the breaking changes below when migrating from hyperfine 1.x.

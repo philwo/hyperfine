@@ -260,6 +260,10 @@ and \fBTiB\fR.
 Counter metrics \fBcpu_cycles\fR, \fBinstructions\fR, \fBcache_references\fR,
 \fBcache_misses\fR, and \fBbranch_misses\fR accept \fBcount\fR (unscaled),
 \fBk\fR (thousand), \fBM\fR (million), and \fBB\fR (billion).
+Hardware counters are only opened when a counter metric is selected: counting
+makes every context switch of the benchmarked command more expensive, much more
+so in a virtual machine, so measure the wall\-clock time of commands that switch
+often (pipes, sockets, FUSE) in a separate run without counter metrics.
 .IP
 If a unit is omitted, terminal and markup output automatically select a suitable
 unit.
@@ -286,8 +290,9 @@ or base units (seconds, bytes, or unscaled counts) when omitted.
 \fB\-\-export\-json\fR \fIFILE\fP
 .IP
 Export summary statistics and individual samples for all collected metrics as
-JSON to the given \fIFILE\fP. Include the primary metric, and always use base
-units (seconds, bytes, or unscaled counts), regardless of display settings.
+JSON to the given \fIFILE\fP: all time metrics, peak memory where supported, and
+the selected hardware counters. Always use base units (seconds, bytes, or
+unscaled counts), regardless of display settings.
 .HP
 \fB\-\-export\-markdown\fR \fIFILE\fP
 .IP

@@ -5,10 +5,11 @@ use std::process::ExitStatus;
 use crate::benchmark::measurement::Measurement;
 use crate::benchmark::measurement::Measurements;
 use crate::command::Command;
+use crate::metric::MetricSelection;
 use crate::options::{CmdFailureAction, CommandOutputPolicy, Options, OutputStyleOption, Shell};
 use crate::output::progress_bar::get_progress_bar;
 use crate::quantity::{second, Information, Time, Zero};
-use crate::timer::execute_and_measure;
+use crate::timer::{execute_and_measure, Collection};
 use crate::util::randomized_environment_offset;
 
 use anyhow::{bail, Context, Result};
@@ -27,6 +28,35 @@ impl BenchmarkIteration {
             BenchmarkIteration::Warmup(i) => Some(format!("warmup-{}", i)),
             BenchmarkIteration::Benchmark(i) => Some(format!("{}", i)),
         }
+    }
+}
+
+/// Whose run is measured: the benchmarked command, or a setup, prepare,
+/// conclude, or cleanup command.
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    Benchmarked,
+    Lifecycle,
+}
+
+/// Decide what a run collects besides its times. Only measured runs of the
+/// benchmarked command collect anything, and only what the selected metrics
+/// need: counting perturbs the command, so warmups and other runs stay
+/// uninstrumented.
+fn collection(
+    role: Role,
+    iteration: BenchmarkIteration,
+    metrics: &[MetricSelection],
+) -> Collection {
+    match (role, iteration) {
+        (Role::Benchmarked, BenchmarkIteration::Benchmark(_)) => Collection {
+            counters: metrics
+                .iter()
+                .map(|selection| selection.metric)
+                .filter(|metric| metric.is_counter())
+                .collect(),
+        },
+        _ => Collection::default(),
     }
 }
 
@@ -75,7 +105,7 @@ fn run_command_and_measure_common(
     options: &Options,
     command_output_policy: &CommandOutputPolicy,
     command_name: &str,
-    collect_hardware_counters: bool,
+    collection: &Collection,
 ) -> Result<Measurement> {
     let stdin = options.command_input_policy.get_stdin()?;
     let (stdout, stderr) = command_output_policy.get_stdout_stderr()?;
@@ -90,7 +120,7 @@ fn run_command_and_measure_common(
         command.env("HYPERFINE_ITERATION", value);
     }
 
-    let measurement = execute_and_measure(command, collect_hardware_counters)
+    let measurement = execute_and_measure(command, collection)
         .with_context(|| format!("Failed to run command '{command_name}'"))?;
 
     if !measurement.exit_status.success() {
@@ -164,7 +194,7 @@ impl Executor for RawExecutor<'_> {
             self.options,
             output_policy,
             &command.get_command_line(),
-            matches!(iteration, BenchmarkIteration::Benchmark(_)),
+            &collection(Role::Benchmarked, iteration, &self.options.metrics),
         )
     }
 
@@ -203,15 +233,16 @@ impl<'a> ShellExecutor<'a> {
             shell_spawning_time: None,
         }
     }
-}
 
-impl Executor for ShellExecutor<'_> {
-    fn run_command_and_measure(
+    /// Run a command in the shell and measure it, minus the calibrated shell
+    /// spawning time.
+    fn run(
         &self,
         command: &Command<'_>,
         iteration: BenchmarkIteration,
         command_failure_action: Option<CmdFailureAction>,
         output_policy: &CommandOutputPolicy,
+        role: Role,
     ) -> Result<Measurement> {
         let on_windows_cmd = cfg!(windows) && *self.shell == Shell::Default("cmd.exe");
         let mut command_builder = self.shell.command();
@@ -233,7 +264,7 @@ impl Executor for ShellExecutor<'_> {
             self.options,
             output_policy,
             &command.get_command_line(),
-            false,
+            &collection(role, iteration, &self.options.metrics),
         )?;
 
         // Subtract shell spawning time
@@ -256,6 +287,39 @@ impl Executor for ShellExecutor<'_> {
         }
 
         Ok(measurement)
+    }
+}
+
+impl Executor for ShellExecutor<'_> {
+    fn run_command_and_measure(
+        &self,
+        command: &Command<'_>,
+        iteration: BenchmarkIteration,
+        command_failure_action: Option<CmdFailureAction>,
+        output_policy: &CommandOutputPolicy,
+    ) -> Result<Measurement> {
+        self.run(
+            command,
+            iteration,
+            command_failure_action,
+            output_policy,
+            Role::Benchmarked,
+        )
+    }
+
+    fn run_intermediate_command_and_measure(
+        &self,
+        command: &Command<'_>,
+        iteration: BenchmarkIteration,
+        output_policy: &CommandOutputPolicy,
+    ) -> Result<Measurement> {
+        self.run(
+            command,
+            iteration,
+            Some(CmdFailureAction::RaiseError),
+            output_policy,
+            Role::Lifecycle,
+        )
     }
 
     /// Measure the average shell spawning time
@@ -397,5 +461,47 @@ fn test_mock_executor_extract_time() {
     assert_eq!(
         MockExecutor::extract_time("sleep 0.1"),
         Time::new::<second>(0.1)
+    );
+}
+
+/// Only measured runs of the benchmarked command count, and only the selected counters.
+#[test]
+fn only_measured_runs_of_the_benchmarked_command_collect_counters() {
+    use crate::metric::Metric;
+    use BenchmarkIteration::{Benchmark, NonBenchmarkRun, Warmup};
+
+    let metrics = MetricSelection::parse_list(
+        "time_wall_clock,instructions,memory_peak_resident,branch_misses",
+    )
+    .unwrap();
+
+    // Warmups, calibration, and lifecycle commands are never instrumented.
+    for (role, iteration) in [
+        (Role::Benchmarked, Warmup(0)),
+        (Role::Benchmarked, NonBenchmarkRun),
+        (Role::Lifecycle, NonBenchmarkRun),
+        (Role::Lifecycle, Warmup(1)),
+        (Role::Lifecycle, Benchmark(0)),
+        (Role::Lifecycle, Benchmark(5)),
+    ] {
+        assert_eq!(
+            collection(role, iteration, &metrics),
+            Collection::default(),
+            "{role:?}"
+        );
+    }
+
+    // Measured runs count exactly the selected counter metrics.
+    for i in [0, 7] {
+        assert_eq!(
+            collection(Role::Benchmarked, Benchmark(i), &metrics).counters,
+            [Metric::Instructions, Metric::BranchMisses]
+        );
+    }
+    let without_counters =
+        MetricSelection::parse_list("time_wall_clock,memory_peak_resident").unwrap();
+    assert_eq!(
+        collection(Role::Benchmarked, Benchmark(0), &without_counters),
+        Collection::default()
     );
 }

@@ -71,6 +71,20 @@ pub struct HardwareCounters {
     pub branch_misses: Option<u64>,
 }
 
+impl HardwareCounters {
+    /// Return the value slot of a counter metric, or `None` for other metrics.
+    pub fn slot(&mut self, metric: Metric) -> Option<&mut Option<u64>> {
+        match metric {
+            Metric::CpuCycles => Some(&mut self.cpu_cycles),
+            Metric::Instructions => Some(&mut self.instructions),
+            Metric::CacheReferences => Some(&mut self.cache_references),
+            Metric::CacheMisses => Some(&mut self.cache_misses),
+            Metric::BranchMisses => Some(&mut self.branch_misses),
+            _ => None,
+        }
+    }
+}
+
 /// Performance metric measurements and exit code for a single run
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Measurement {
