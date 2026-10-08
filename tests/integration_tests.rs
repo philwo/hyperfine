@@ -221,6 +221,32 @@ fn can_run_commands_without_a_shell() {
         .stdout(predicate::str::contains("hello world argument2"));
 }
 
+/// Outliers that shift the mean noticeably are reported with their effect.
+#[cfg(unix)]
+#[test]
+fn warns_about_outliers_that_shift_the_mean() {
+    // Every seventh run, starting with the fourth, is ten times slower.
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("spiky.sh");
+    std::fs::write(
+        &script,
+        "if [ $((HYPERFINE_ITERATION % 7)) -eq 3 ]; then sleep 0.1; else sleep 0.01; fi\n",
+    )
+    .unwrap();
+
+    hyperfine()
+        .args(["--runs=14", "--metrics=time_wall_clock"])
+        .arg(format!("sh '{}'", script.display()))
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::is_match(
+                "2 of 14 runs were statistical outliers; they raise the mean by [0-9]+%",
+            )
+            .unwrap(),
+        );
+}
+
 #[test]
 fn fails_with_wrong_number_of_command_name_arguments() {
     hyperfine()

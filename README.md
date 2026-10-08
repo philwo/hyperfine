@@ -82,6 +82,10 @@ next, so slow drift of the system, such as thermal throttling, frequency scaling
 activity, can make identical commands differ significantly over thousands of runs. Be suspicious
 of small but significant differences between commands that should perform the same.
 
+hyperfine warns about statistical outliers, runs far from the median of the primary metric, if
+they shift its mean by at least 1% of the mean without them. A slow first run gets its own
+warning, because it usually means that caches were cold.
+
 ### Warmup runs and preparation commands
 
 For programs that perform a lot of disk I/O, the benchmarking results can be heavily influenced

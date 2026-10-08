@@ -163,14 +163,17 @@ impl Measurements {
         mean(self.wall_clock_times())
     }
 
-    /// Compute modified Z-scores for a metric validated to be available in every run.
-    pub fn modified_zscores(&self, metric: Metric) -> Vec<f64> {
-        let values: Vec<_> = self
-            .measurements
+    /// Return the values of a metric validated to be available in every run.
+    pub fn values(&self, metric: Metric) -> Vec<f64> {
+        self.measurements
             .iter()
             .map(|m| metric.value(m).expect("Validated metric is available"))
-            .collect();
-        modified_zscores_f64(&values)
+            .collect()
+    }
+
+    /// Compute modified Z-scores for a metric validated to be available in every run.
+    pub fn modified_zscores(&self, metric: Metric) -> Vec<f64> {
+        modified_zscores_f64(&self.values(metric))
     }
 
     /// The average user time

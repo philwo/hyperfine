@@ -12,7 +12,7 @@ use crate::benchmark::executor::BenchmarkIteration;
 use crate::benchmark::measurement::{Measurement, Measurements};
 use crate::command::Command;
 use crate::options::{CommandOutputPolicy, ExecutorKind, Options, OutputStyleOption};
-use crate::outlier_detection::OUTLIER_THRESHOLD;
+use crate::outlier_detection::{outlier_shift, OUTLIER_THRESHOLD};
 use crate::output::console_writeln;
 use crate::output::progress_bar::{
     finish_initial_measurement, get_progress_bar, set_benchmark_header, start_initial_measurement,
@@ -434,6 +434,8 @@ impl<'a> Benchmark<'a> {
                 primary.metric.value(&measurements.measurements[0]).unwrap(),
                 outlier_warning_options,
             ));
+        } else if let Some(shift) = outlier_shift(&measurements.values(primary.metric)) {
+            warnings.push(Warnings::Outliers(primary, shift, outlier_warning_options));
         }
 
         if !warnings.is_empty() {

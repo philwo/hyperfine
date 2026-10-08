@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::benchmark::MIN_EXECUTION_TIME;
 use crate::metric::{Metric, MetricSelection};
+use crate::outlier_detection::OutlierShift;
 use crate::quantity::millisecond;
 
 pub struct OutlierWarningOptions {
@@ -14,6 +15,7 @@ pub enum Warnings {
     FastExecutionTime,
     NonZeroExitCode,
     InitialRunOutlier(MetricSelection, f64, OutlierWarningOptions),
+    Outliers(MetricSelection, OutlierShift, OutlierWarningOptions),
 }
 
 impl fmt::Display for Warnings {
@@ -59,7 +61,98 @@ impl fmt::Display for Warnings {
                     option to clear the caches before each timing run."
                 }
             ),
-
+            Warnings::Outliers(selection, shift, ref options) => {
+                write!(
+                    f,
+                    "{} of {} runs were statistical outliers; they {} the mean",
+                    shift.count,
+                    shift.total,
+                    if shift.mean > shift.inlier_mean {
+                        "raise"
+                    } else {
+                        "lower"
+                    },
+                )?;
+                if selection.metric != Metric::TimeWallClock {
+                    write!(f, " of the primary '{}' metric", selection.metric.name())?;
+                }
+                if shift.inlier_mean == 0.0 {
+                    let unit = selection.display_unit(shift.mean);
+                    write!(
+                        f,
+                        " from {} to {}.",
+                        unit.format(shift.inlier_mean),
+                        unit.format(shift.mean)
+                    )?;
+                } else {
+                    let percent = 100.0 * (shift.mean / shift.inlier_mean - 1.0).abs();
+                    write!(f, " by {percent:.0}%.")?;
+                }
+                write!(
+                    f,
+                    " Consider re-running this benchmark on a quiet system without any \
+                     interferences from other programs.{}",
+                    if options.warmup_in_use && options.prepare_in_use {
+                        ""
+                    } else {
+                        " It might help to use the '--warmup' or '--prepare' options."
+                    }
+                )
+            }
         }
+    }
+}
+
+/// Tests for warning texts.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Outlier warnings state the shift relatively, or absolutely from zero.
+    #[test]
+    fn outlier_warnings_describe_the_shift() {
+        let options = || OutlierWarningOptions {
+            warmup_in_use: true,
+            prepare_in_use: true,
+        };
+        let wall_clock = MetricSelection::default();
+        let shift = OutlierShift {
+            count: 5,
+            total: 30,
+            inlier_mean: 0.01,
+            mean: 0.0213,
+        };
+        assert_eq!(
+            Warnings::Outliers(wall_clock, shift, options()).to_string(),
+            "5 of 30 runs were statistical outliers; they raise the mean by 113%. Consider \
+             re-running this benchmark on a quiet system without any interferences from other \
+             programs."
+        );
+
+        let instructions = MetricSelection::parse_list("instructions").unwrap()[0];
+        let shift = OutlierShift {
+            count: 1,
+            total: 5,
+            inlier_mean: 0.0,
+            mean: 0.2,
+        };
+        let text = Warnings::Outliers(
+            instructions,
+            shift,
+            OutlierWarningOptions {
+                warmup_in_use: false,
+                prepare_in_use: false,
+            },
+        )
+        .to_string();
+        assert!(
+            text.starts_with(
+                "1 of 5 runs were statistical outliers; they raise the mean of the primary \
+                 'instructions' metric from 0.0 to 0.2."
+            ),
+            "{}",
+            text
+        );
+        assert!(text.ends_with("It might help to use the '--warmup' or '--prepare' options."));
     }
 }
