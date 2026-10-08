@@ -69,6 +69,11 @@ pub struct HardwareCounters {
         serialize_with = "serialize_optional_count"
     )]
     pub branch_misses: Option<u64>,
+
+    /// Why selected counters have no value, for error messages. Each reason
+    /// completes "Metric 'x' is unavailable for 'command': ...".
+    #[serde(skip)]
+    pub unavailable: Vec<(Metric, String)>,
 }
 
 impl HardwareCounters {
@@ -82,6 +87,14 @@ impl HardwareCounters {
             Metric::BranchMisses => Some(&mut self.branch_misses),
             _ => None,
         }
+    }
+
+    /// Return why a selected counter metric has no value, if known.
+    pub fn unavailable_reason(&self, metric: Metric) -> Option<&str> {
+        self.unavailable
+            .iter()
+            .find(|(unavailable, _)| *unavailable == metric)
+            .map(|(_, reason)| reason.as_str())
     }
 }
 

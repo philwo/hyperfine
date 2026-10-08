@@ -23,7 +23,7 @@ use crate::parameter::ParameterNameAndValue;
 use crate::quantity::{self, const_time_from_seconds, Time, Zero};
 use benchmark_result::BenchmarkResult;
 
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, bail, Result};
 use colored::*;
 
 use self::executor::Executor;
@@ -144,14 +144,28 @@ impl<'a> Benchmark<'a> {
         self.run_intermediate_command(command, "conclusion", output_policy, iteration)
     }
 
+    /// Fail if a selected metric is missing from a run, naming the cause if
+    /// known. The `all` preset skips such metrics instead.
     fn validate_measurement(&self, measurement: &Measurement) -> Result<()> {
         if self.options.skip_unavailable_metrics {
             return Ok(());
         }
         for selection in &self.options.metrics {
-            ensure!(selection.metric.value(measurement).is_some(),
-                "Metric '{}' is unavailable for '{}'. Check platform support and hardware-counter permissions.",
-                selection.metric.name(), self.command.get_command_line());
+            if selection.metric.value(measurement).is_some() {
+                continue;
+            }
+            let name = selection.metric.name();
+            let command = self.command.get_command_line();
+            match measurement
+                .hardware_counters
+                .unavailable_reason(selection.metric)
+            {
+                Some(reason) => bail!("Metric '{name}' is unavailable for '{command}': {reason}."),
+                None => bail!(
+                    "Metric '{name}' is unavailable for '{command}'. Check platform support \
+                     and hardware-counter permissions."
+                ),
+            }
         }
         Ok(())
     }
@@ -465,5 +479,52 @@ impl<'a> Benchmark<'a> {
                 })
                 .collect(),
         })
+    }
+}
+
+/// Tests for validating measurements.
+#[cfg(test)]
+mod tests {
+    use super::executor::MockExecutor;
+    use super::*;
+    use crate::metric::{Metric, MetricSelection};
+
+    /// Errors for missing metrics include the known cause.
+    #[test]
+    fn unavailable_metrics_name_their_cause() {
+        let options = Options {
+            metrics: MetricSelection::parse_list("time_wall_clock,instructions").unwrap(),
+            ..Options::default()
+        };
+        let command = Command::new(None, "true");
+        let executor = MockExecutor::new(None);
+        let benchmark = Benchmark::new(0, &command, &options, &executor);
+
+        // A missing counter with a known cause names it.
+        let mut measurement = Measurement::default();
+        measurement.hardware_counters.unavailable.push((
+            Metric::Instructions,
+            "it was counted during only 0% of the command's CPU time".to_owned(),
+        ));
+        assert_eq!(
+            benchmark
+                .validate_measurement(&measurement)
+                .unwrap_err()
+                .to_string(),
+            "Metric 'instructions' is unavailable for 'true': it was counted during only 0% \
+             of the command's CPU time."
+        );
+
+        // Without a known cause, the error points to the usual suspects.
+        measurement.hardware_counters.unavailable.clear();
+        assert!(benchmark
+            .validate_measurement(&measurement)
+            .unwrap_err()
+            .to_string()
+            .ends_with("Check platform support and hardware-counter permissions."));
+
+        // A complete measurement passes.
+        measurement.hardware_counters.instructions = Some(0);
+        assert!(benchmark.validate_measurement(&measurement).is_ok());
     }
 }

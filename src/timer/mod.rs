@@ -1,5 +1,7 @@
 mod wall_clock_timer;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod coverage;
 #[cfg(target_os = "linux")]
 mod linux_counters;
 #[cfg(target_os = "macos")]

@@ -258,6 +258,12 @@ that switch often, such as programs that communicate through pipes, sockets, or 
 several times as long on bare metal, and over ten times as long in a virtual machine. Measure
 the wall-clock time of such commands in a separate run without counter metrics.
 
+On Linux, hyperfine counts on every core type of hybrid CPUs (such as Intel's P- and E-cores)
+and checks that the counters ran during all of the command's CPU time. If they did not, for
+example because another perf user such as `perf stat -a` or a profiler holds the counters, the
+metric is reported as unavailable with the reason instead of as an incomplete count, and
+`--metrics all` leaves it out.
+
 Time measurements support units `ns`, `us`, `ms`, `s`, `min`, and `h`. Memory measurements
 support `B`, `kB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB`, and `TiB`. Hardware counters
 support `count` (1), `k` (thousand), `M` (million), and `B` (billion).

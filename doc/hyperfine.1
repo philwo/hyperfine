@@ -264,6 +264,9 @@ Hardware counters are only opened when a counter metric is selected: counting
 makes every context switch of the benchmarked command more expensive, much more
 so in a virtual machine, so measure the wall\-clock time of commands that switch
 often (pipes, sockets, FUSE) in a separate run without counter metrics.
+On Linux, counters are counted on every core type of hybrid CPUs, and a counter
+that did not count during all of the command's CPU time (for example, while
+another perf user holds the counters) is reported as unavailable.
 .IP
 If a unit is omitted, terminal and markup output automatically select a suitable
 unit.
